@@ -13,7 +13,7 @@ use rustyline::{error::ReadlineError, DefaultEditor};
 use signal_hook::{consts::*, iterator::Signals};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io,
+    io::{self, IsTerminal},
     mem::replace,
     os::unix::process::CommandExt,
     path::PathBuf,
@@ -36,24 +36,28 @@ enum ShellMsg {
 
 #[derive(Debug)]
 pub struct Shell {
-    logfile: String, // ログファイル
+    history: Option<PathBuf>,
 }
 
 impl Shell {
-    pub fn new(logfile: &str) -> Self {
-        Shell {
-            logfile: logfile.to_string(),
-        }
+    pub fn new(history: Option<PathBuf>) -> Self {
+        Shell { history }
     }
 
     /// mainスレッド
     pub fn run(&self) -> Result<(), DynError> {
-        // SIGTTOUを無視に設定しないと、SIGTSTPが配送される
-        unsafe { signal(Signal::SIGTTOU, SigHandler::SigIgn).unwrap() };
+        // 子プロセスから端末を取り戻す際にシェル自身が停止しないようにする。
+        unsafe { signal(Signal::SIGTTOU, SigHandler::SigIgn)? };
 
+        let interactive = io::stdin().is_terminal();
+        let history = self.history.as_deref().filter(|_| interactive);
         let mut rl = DefaultEditor::new()?;
-        if let Err(e) = rl.load_history(&self.logfile) {
-            eprintln!("rush: ヒストリファイルの読み込みに失敗: {e}");
+        if let Some(path) = history {
+            match rl.load_history(path) {
+                Ok(()) => (),
+                Err(ReadlineError::Io(e)) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => eprintln!("rush: 履歴の読み込みに失敗: {e}"),
+            }
         }
 
         // チャネルを生成し、signal_handlerとworkerスレッドを生成
@@ -62,52 +66,40 @@ impl Shell {
         spawn_sig_handler(worker_tx.clone())?;
         Worker::new().spawn(worker_rx, shell_tx);
 
-        let exit_val; // 終了コード
-        let mut prev = 0; // 直前の終了コード
-        loop {
-            // 1行読み込んで、その行をworkerに送信
-            let face = if prev == 0 { '\u{1F642}' } else { '\u{1F480}' };
-            match rl.readline(&format!("rush {face} %> ")) {
+        let mut prev = 0;
+        let exit_val = loop {
+            let prompt = match (interactive, prev) {
+                (false, _) => "",
+                (true, 0) => "rush 🙂 %> ",
+                (true, _) => "rush 💀 %> ",
+            };
+            let line = match rl.readline(prompt) {
+                Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => {
-                    let line_trimed = line.trim(); // 前後の空白文字を削除
-                    if line_trimed.is_empty() {
-                        continue; // 空のコマンドの場合は再読み込み
-                    } else {
-                        rl.add_history_entry(line_trimed)?; // ヒストリファイルに追加
+                    if interactive {
+                        rl.add_history_entry(line.as_str())?;
                     }
-
-                    worker_tx.send(WorkerMsg::Cmd(line)).unwrap(); // workerに送信
-                    match shell_rx.recv().unwrap() {
-                        ShellMsg::Continue(n) => prev = n, // 読み込み再開
-                        ShellMsg::Quit(n) => {
-                            // シェルを終了
-                            exit_val = n;
-                            break;
-                        }
-                    }
+                    line
                 }
-                Err(ReadlineError::Interrupted) => eprintln!("rush: 終了はCtrl+D"),
-                Err(ReadlineError::Eof) => {
-                    worker_tx.send(WorkerMsg::Cmd("exit".to_string())).unwrap();
-                    match shell_rx.recv().unwrap() {
-                        ShellMsg::Quit(n) => {
-                            // シェルを終了
-                            exit_val = n;
-                            break;
-                        }
-                        _ => panic!("exitに失敗"),
-                    }
-                }
+                Err(ReadlineError::Interrupted) => continue,
+                Err(ReadlineError::Eof) if !interactive => break prev,
+                Err(ReadlineError::Eof) => "exit".to_owned(),
                 Err(e) => {
-                    eprintln!("rush: 読み込みエラー\n{e}");
-                    exit_val = 1;
-                    break;
+                    eprintln!("rush: 読み込みエラー: {e}");
+                    break 1;
                 }
+            };
+            worker_tx.send(WorkerMsg::Cmd(line))?;
+            match shell_rx.recv()? {
+                ShellMsg::Continue(n) => prev = n,
+                ShellMsg::Quit(n) => break n,
             }
-        }
+        };
 
-        if let Err(e) = rl.save_history(&self.logfile) {
-            eprintln!("rush: ヒストリファイルの書き込みに失敗: {e}");
+        if let Some(path) = history {
+            if let Err(e) = rl.append_history(path) {
+                eprintln!("rush: 履歴の書き込みに失敗: {e}");
+            }
         }
         exit(exit_val);
     }
@@ -132,10 +124,11 @@ enum ProcState {
     Stop, // 停止中
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct ProcInfo {
     state: ProcState, // 実行状態
     pgid: Pid,        // プロセスグループID
+    last: bool,       // パイプラインの最終段
 }
 
 #[derive(Debug)]
@@ -217,9 +210,7 @@ impl Worker {
         loop {
             match syscall(|| waitpid(Pid::from_raw(-1), flag)) {
                 Ok(WaitStatus::Exited(pid, status)) => {
-                    // プロセスが終了
-                    self.exit_val = status; // 終了コードを保存
-                    self.process_term(pid, shell_tx);
+                    self.process_term(pid, status, shell_tx);
                 }
                 Ok(WaitStatus::Signaled(pid, sig, core)) => {
                     // プロセスがシグナルにより終了
@@ -227,8 +218,7 @@ impl Worker {
                         "\nrush: 子プロセスがシグナルにより終了{}: pid = {pid}, signal = {sig}",
                         if core { "（コアダンプ）" } else { "" }
                     );
-                    self.exit_val = sig as i32 + 128; // 終了コードを保存
-                    self.process_term(pid, shell_tx);
+                    self.process_term(pid, sig as i32 + 128, shell_tx);
                 }
                 // プロセスが停止
                 Ok(WaitStatus::Stopped(pid, _sig)) => self.process_stop(pid, shell_tx),
@@ -262,11 +252,18 @@ impl Worker {
     }
 
     /// プロセスの終了処理
-    fn process_term(&mut self, pid: Pid, shell_tx: &SyncSender<ShellMsg>) {
-        // プロセスの情報を削除し、必要ならフォアグラウンドプロセスをシェルに設定
-        if let Some((job_id, pgid)) = self.remove_pid(pid) {
-            self.manage_job(job_id, pgid, shell_tx);
+    fn process_term(&mut self, pid: Pid, status: i32, shell_tx: &SyncSender<ShellMsg>) {
+        let Some(info) = self.pid_to_info.remove(&pid) else {
+            return;
+        };
+        // 回収順によらず、最終段の終了コードだけを次のプロンプトと exit に渡す。
+        if info.last && self.fg == Some(info.pgid) {
+            self.exit_val = status;
         }
+        let (job_id, pids) = self.pgid_to_pids.get_mut(&info.pgid).unwrap();
+        pids.remove(&pid);
+        let job_id = *job_id;
+        self.manage_job(job_id, info.pgid, shell_tx);
     }
 
     /// プロセスの実行状態を設定し、以前の状態を返す。
@@ -274,17 +271,6 @@ impl Worker {
     fn set_pid_state(&mut self, pid: Pid, state: ProcState) -> Option<ProcState> {
         let info = self.pid_to_info.get_mut(&pid)?;
         Some(replace(&mut info.state, state))
-    }
-
-    /// プロセスの情報を削除し、削除できた場合プロセスの所属する。
-    /// (ジョブID, プロセスグループID)を返す。
-    /// 存在しないプロセスの場合はNoneを返す。
-    fn remove_pid(&mut self, pid: Pid) -> Option<(usize, Pid)> {
-        let pgid = self.pid_to_info.get(&pid)?.pgid; // プロセスグループIDを取得
-        let it = self.pgid_to_pids.get_mut(&pgid)?;
-        it.1.remove(&pid); // プロセスグループからpidを削除
-        let job_id = it.0; // ジョブIDを取得
-        Some((job_id, pgid))
     }
 
     /// ジョブ情報を削除し、関連するプロセスグループの情報も削除
@@ -364,7 +350,6 @@ impl Worker {
             if self.is_group_empty(pgid) {
                 // フォアグラウンドプロセスが空の場合、
                 // ジョブ情報を削除しシェルをフォアグラウンドに設定
-                eprintln!("[{job_id}] 終了\t{line}");
                 self.remove_job(job_id);
                 self.set_shell_fg(shell_tx);
             } else if self.is_group_stop(pgid).unwrap() {
@@ -395,11 +380,12 @@ impl Worker {
             .spawn()
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", cmd[0].program)))?;
         let pgid = Pid::from_raw(child.id() as i32);
-        let info = ProcInfo {
+        let first_info = ProcInfo {
             state: ProcState::Run,
             pgid,
+            last: cmd.len() == 1,
         };
-        let mut pids = HashMap::from([(pgid, info.clone())]);
+        let mut pids = HashMap::from([(pgid, first_info)]);
 
         if let Some(second) = cmd.get(1) {
             let input = child.stdout.take().expect("パイプの読み取り側");
@@ -410,7 +396,12 @@ impl Worker {
                 .spawn()
             {
                 Ok(right) => {
-                    pids.insert(Pid::from_raw(right.id() as i32), info);
+                    let right_info = ProcInfo {
+                        state: ProcState::Run,
+                        pgid,
+                        last: true,
+                    };
+                    pids.insert(Pid::from_raw(right.id() as i32), right_info);
                 }
                 Err(e) => {
                     // ジョブ登録前なので、先に起動した子をここで回収する。
@@ -461,7 +452,7 @@ impl Worker {
     /// exitコマンドを実行
     ///
     /// 第1引数が指定された場合、それを終了コードとしてシェルを終了。
-    /// 引数がない場合は、最後に終了したプロセスの終了コードとしてシェルを終了。
+    /// 引数がない場合は、直前のコマンド（パイプなら最終段）の終了コードを返す。
     fn run_exit(&mut self, args: &[String], shell_tx: &SyncSender<ShellMsg>) -> bool {
         // 実行中のジョブがある場合は終了しない
         if !self.jobs.is_empty() {

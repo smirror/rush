@@ -11,6 +11,10 @@ rustyline = "14.0.0"
 nix = { version = "0.28.0", features = ["process", "signal", "term"] }
 signal-hook = "0.3.17"
 
+[dev-dependencies]
+tempfile = "3"
+wait-timeout = "0.2"
+
 [profile.release]
 panic = "abort"
 
