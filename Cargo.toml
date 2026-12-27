@@ -8,7 +8,7 @@ edition = "2021"
 [dependencies]
 dirs = "5.0.1"
 rustyline = "14.0.0"
-nix = "0.28.0"
+nix = { version = "0.28.0", features = ["process", "signal", "term"] }
 signal-hook = "0.3.17"
 
 [profile.release]

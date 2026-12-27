@@ -1,41 +1,26 @@
-use crate::helper::DynError;
+use crate::{
+    helper::DynError,
+    parser::{parse_cmd, Command},
+};
 use nix::{
-    libc,
     sys::{
         signal::{killpg, signal, SigHandler, Signal},
         wait::{waitpid, WaitPidFlag, WaitStatus},
     },
-    unistd::{self, dup2, execvp, fork, pipe, setpgid, tcgetpgrp, tcsetpgrp, ForkResult, Pid},
+    unistd::{tcgetpgrp, tcsetpgrp, Pid},
 };
-use rustyline::{error::ReadlineError, Editor};
+use rustyline::{error::ReadlineError, DefaultEditor};
 use signal_hook::{consts::*, iterator::Signals};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::CString,
+    io,
     mem::replace,
+    os::unix::process::CommandExt,
     path::PathBuf,
-    process::exit,
+    process::{exit, Command as ProcessCommand, Stdio},
     sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender},
     thread,
 };
-
-
-/// ドロップ時にクロージャfを呼び出す型
-struct CleanUp<F>
-    where
-        F: Fn(),
-{
-    f: F,
-}
-
-impl<F> Drop for CleanUp<F>
-    where
-        F: Fn(),
-{
-    fn drop(&mut self) {
-        (self.f)()
-    }
-}
 
 /// workerスレッドが受信するメッセージ
 enum WorkerMsg {
@@ -66,7 +51,7 @@ impl Shell {
         // SIGTTOUを無視に設定しないと、SIGTSTPが配送される
         unsafe { signal(Signal::SIGTTOU, SigHandler::SigIgn).unwrap() };
 
-        let mut rl = Editor::<()>::new()?;
+        let mut rl = DefaultEditor::new()?;
         if let Err(e) = rl.load_history(&self.logfile) {
             eprintln!("rush: ヒストリファイルの読み込みに失敗: {e}");
         }
@@ -88,7 +73,7 @@ impl Shell {
                     if line_trimed.is_empty() {
                         continue; // 空のコマンドの場合は再読み込み
                     } else {
-                        rl.add_history_entry(line_trimed); // ヒストリファイルに追加
+                        rl.add_history_entry(line_trimed)?; // ヒストリファイルに追加
                     }
 
                     worker_tx.send(WorkerMsg::Cmd(line)).unwrap(); // workerに送信
@@ -130,7 +115,7 @@ impl Shell {
 
 /// signal_handlerスレッド
 fn spawn_sig_handler(tx: Sender<WorkerMsg>) -> Result<(), DynError> {
-    let mut signals = Signals::new(&[SIGINT, SIGTSTP, SIGCHLD])?;
+    let mut signals = Signals::new([SIGINT, SIGTSTP, SIGCHLD])?;
     thread::spawn(move || {
         for sig in signals.forever() {
             // シグナルを受信しworkerスレッドに送信
@@ -165,7 +150,7 @@ struct Worker {
     pgid_to_pids: HashMap<Pid, (usize, HashSet<Pid>)>,
 
     pid_to_info: HashMap<Pid, ProcInfo>, // プロセスIDからプロセスグループIDへのマップ
-    shell_pgid: Pid,                     // シェルのプロセスグループID
+    shell_pgid: Option<Pid>,             // 制御端末がない場合は None
 }
 
 impl Worker {
@@ -178,7 +163,7 @@ impl Worker {
             pid_to_info: HashMap::new(),
 
             // シェルのプロセスグループIDを取得
-            shell_pgid: tcgetpgrp(libc::STDIN_FILENO).unwrap(),
+            shell_pgid: tcgetpgrp(io::stdin()).ok(),
         }
     }
 
@@ -189,22 +174,29 @@ impl Worker {
                 match msg {
                     WorkerMsg::Cmd(line) => {
                         match parse_cmd(&line) {
+                            Ok(cmd) if cmd.is_empty() => (),
                             Ok(cmd) => {
                                 if self.built_in_cmd(&cmd, &shell_tx) {
-                                    // 組み込みコマンドならworker_rxから受信
                                     continue;
                                 }
-
-                                if !self.spawn_child(&line, &cmd) {
-                                    // 子プロセス生成に失敗した場合シェルからの入力を再開
-                                    shell_tx.send(ShellMsg::Continue(self.exit_val)).unwrap();
+                                match self.spawn_child(&line, &cmd) {
+                                    Ok(()) => continue, // SIGCHLD で入力を再開
+                                    Err(e) => {
+                                        eprintln!("rush: {e}");
+                                        self.exit_val = if e.kind() == io::ErrorKind::NotFound {
+                                            127
+                                        } else {
+                                            1
+                                        };
+                                    }
                                 }
                             }
                             Err(e) => {
                                 eprintln!("rush: {e}");
-                                shell_tx.send(ShellMsg::Continue(self.exit_val)).unwrap();
+                                self.exit_val = 2;
                             }
                         }
+                        shell_tx.send(ShellMsg::Continue(self.exit_val)).unwrap();
                     }
                     WorkerMsg::Signal(SIGCHLD) => {
                         self.wait_child(&shell_tx); // 子プロセスの状態変化管理
@@ -321,12 +313,7 @@ impl Worker {
 
     /// 新たなジョブIDを取得
     fn get_new_job_id(&self) -> Option<usize> {
-        for i in 0..=usize::MAX {
-            if !self.jobs.contains_key(&i) {
-                return Some(i);
-            }
-        }
-        None
+        (0..=usize::MAX).find(|i| !self.jobs.contains_key(i))
     }
 
     /// 新たなジョブ情報を追加
@@ -350,10 +337,18 @@ impl Worker {
         self.pgid_to_pids.insert(pgid, (job_id, procs)); // プロセスグループの情報を追加
     }
 
+    fn set_foreground(&mut self, pgid: Option<Pid>) {
+        self.fg = pgid;
+        if let Some(shell_pgid) = self.shell_pgid {
+            if let Err(e) = tcsetpgrp(io::stdin(), pgid.unwrap_or(shell_pgid)) {
+                eprintln!("rush: フォアグラウンドの切り替えに失敗: {e}");
+            }
+        }
+    }
+
     /// シェルをフォアグラウンドに設定
     fn set_shell_fg(&mut self, shell_tx: &SyncSender<ShellMsg>) {
-        self.fg = None;
-        tcsetpgrp(libc::STDIN_FILENO, self.shell_pgid).unwrap();
+        self.set_foreground(None);
         shell_tx.send(ShellMsg::Continue(self.exit_val)).unwrap();
     }
 
@@ -362,7 +357,7 @@ impl Worker {
     /// - フォアグラウンドプロセスが空の場合、シェルをフォアグラウンドに設定
     /// - フォアグラウンドプロセスがすべて停止中の場合、シェルをフォアグラウンドに設定
     fn manage_job(&mut self, job_id: usize, pgid: Pid, shell_tx: &SyncSender<ShellMsg>) {
-        let is_fg = self.fg.map_or(false, |x| pgid == x); // フォアグラウンドのプロセスか？
+        let is_fg = self.fg == Some(pgid); // フォアグラウンドのプロセスか？
         let line = &self.jobs.get(&job_id).unwrap().1;
         if is_fg {
             // 状態が変化したプロセスはフォアグラウンド
@@ -386,112 +381,70 @@ impl Worker {
         }
     }
 
-    /// 子プロセスを生成。失敗した場合はシェルからの入力を再開させる必要あり
-    fn spawn_child(&mut self, line: &str, cmd: &[(&str, Vec<&str>)]) -> bool {
-        assert_ne!(cmd.len(), 0); // コマンドが空でないか検査
-
-        // ジョブIDを取得
-        let job_id = if let Some(id) = self.get_new_job_id() {
-            id
-        } else {
-            eprintln!("rush: 管理可能なジョブの最大値に到達");
-            return false;
-        };
-
-        if cmd.len() > 2 {
-            eprintln!("rush: 三つ以上のコマンドによるパイプはサポートしていません");
-            return false;
-        }
-
-        let mut input = None; // 二つめのプロセスの標準入力
-        let mut output = None; // 一つめのプロセスの標準出力
+    /// 同じプロセスグループで起動し、登録した子は SIGCHLD 時に waitpid で回収する。
+    fn spawn_child(&mut self, line: &str, cmd: &[Command]) -> io::Result<()> {
+        let job_id = self
+            .get_new_job_id()
+            .ok_or_else(|| io::Error::other("管理可能なジョブ数の上限です"))?;
+        let mut first = ProcessCommand::new(&cmd[0].program);
+        first.args(&cmd[0].args).process_group(0);
         if cmd.len() == 2 {
-            // パイプを作成
-            let p = pipe().unwrap();
-            input = Some(p.0);
-            output = Some(p.1);
+            first.stdout(Stdio::piped());
         }
-
-        // パイプを閉じる関数を定義
-        let cleanup_pipe = CleanUp {
-            f: || {
-                if let Some(fd) = input {
-                    syscall(|| unistd::close(fd)).unwrap();
-                }
-                if let Some(fd) = output {
-                    syscall(|| unistd::close(fd)).unwrap();
-                }
-            },
-        };
-
-        let pgid;
-        // 一つめのプロセスを生成
-        match fork_exec(Pid::from_raw(0), cmd[0].0, &cmd[0].1, None, output) {
-            Ok(child) => {
-                pgid = child;
-            }
-            Err(e) => {
-                eprintln!("rush: プロセス生成エラー: {e}");
-                return false;
-            }
-        }
-
-        // プロセス、ジョブの情報を追加
+        let mut child = first
+            .spawn()
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", cmd[0].program)))?;
+        let pgid = Pid::from_raw(child.id() as i32);
         let info = ProcInfo {
             state: ProcState::Run,
             pgid,
         };
-        let mut pids = HashMap::new();
-        pids.insert(pgid, info.clone()); // 一つめのプロセスの情報
+        let mut pids = HashMap::from([(pgid, info.clone())]);
 
-        // 二つめのプロセスを生成
-        if cmd.len() == 2 {
-            match fork_exec(pgid, cmd[1].0, &cmd[1].1, input, None) {
-                Ok(child) => {
-                    pids.insert(child, info);
+        if let Some(second) = cmd.get(1) {
+            let input = child.stdout.take().expect("パイプの読み取り側");
+            match ProcessCommand::new(&second.program)
+                .args(&second.args)
+                .process_group(pgid.as_raw())
+                .stdin(input)
+                .spawn()
+            {
+                Ok(right) => {
+                    pids.insert(Pid::from_raw(right.id() as i32), info);
                 }
                 Err(e) => {
-                    eprintln!("rush: プロセス生成エラー: {e}");
-                    return false;
+                    // ジョブ登録前なので、先に起動した子をここで回収する。
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io::Error::new(e.kind(), format!("{}: {e}", second.program)));
                 }
             }
         }
 
-        std::mem::drop(cleanup_pipe); // パイプをクローズ
-
-        // ジョブ情報を追加し、子プロセスをフォアグラウンドに
-        self.fg = Some(pgid);
         self.insert_job(job_id, pgid, pids, line);
-        tcsetpgrp(libc::STDIN_FILENO, pgid).unwrap();
-
-        true
+        self.set_foreground(Some(pgid));
+        Ok(())
     }
 
     /// 組み込みコマンドの場合はtrueを返す
-    fn built_in_cmd(&mut self, cmd: &[(&str, Vec<&str>)], shell_tx: &SyncSender<ShellMsg>) -> bool {
-        if cmd.len() > 1 {
-            return false; // 組み込みコマンドのパイプは非対応なのでエラー
-        }
-
-        match cmd[0].0 {
-            "exit" => self.run_exit(&cmd[0].1, shell_tx),
+    fn built_in_cmd(&mut self, cmd: &[Command], shell_tx: &SyncSender<ShellMsg>) -> bool {
+        let [command] = cmd else { return false };
+        match command.program.as_str() {
+            "exit" => self.run_exit(&command.args, shell_tx),
             "jobs" => self.run_jobs(shell_tx),
-            "fg" => self.run_fg(&cmd[0].1, shell_tx),
-            "cd" => self.run_cd(&cmd[0].1, shell_tx),
+            "fg" => self.run_fg(&command.args, shell_tx),
+            "cd" => self.run_cd(&command.args, shell_tx),
             _ => false,
         }
     }
 
     /// カレントディレクトリを変更。引数がない場合は、ホームディレクトリに移動。第2引数以降は無視
-    fn run_cd(&mut self, args: &[&str], shell_tx: &SyncSender<ShellMsg>) -> bool {
-        let path = if args.len() == 1 {
-            // 引数が指定されていない場合、ホームディレクトリか/へ移動
-            dirs::home_dir()
-                .or_else(|| Some(PathBuf::from("/")))
-                .unwrap()
-        } else {
-            PathBuf::from(args[1])
-        };
+    fn run_cd(&mut self, args: &[String], shell_tx: &SyncSender<ShellMsg>) -> bool {
+        let path = args
+            .first()
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
 
         // カレントディレクトリを変更
         if let Err(e) = std::env::set_current_dir(&path) {
@@ -509,7 +462,7 @@ impl Worker {
     ///
     /// 第1引数が指定された場合、それを終了コードとしてシェルを終了。
     /// 引数がない場合は、最後に終了したプロセスの終了コードとしてシェルを終了。
-    fn run_exit(&mut self, args: &[&str], shell_tx: &SyncSender<ShellMsg>) -> bool {
+    fn run_exit(&mut self, args: &[String], shell_tx: &SyncSender<ShellMsg>) -> bool {
         // 実行中のジョブがある場合は終了しない
         if !self.jobs.is_empty() {
             eprintln!("ジョブが実行中なので終了できません");
@@ -519,8 +472,8 @@ impl Worker {
         }
 
         // 終了コードを取得
-        let exit_val = if let Some(s) = args.get(1) {
-            if let Ok(n) = (*s).parse::<i32>() {
+        let exit_val = if let Some(s) = args.first() {
+            if let Ok(n) = s.parse::<i32>() {
                 n
             } else {
                 // 終了コードか整数ではない
@@ -553,98 +506,46 @@ impl Worker {
     }
 
     /// fgコマンドを実行
-    fn run_fg(&mut self, args: &[&str], shell_tx: &SyncSender<ShellMsg>) -> bool {
+    fn run_fg(&mut self, args: &[String], shell_tx: &SyncSender<ShellMsg>) -> bool {
         self.exit_val = 1; // とりあえず失敗に設定
 
         // 引数をチェック
-        if args.len() < 2 {
+        if args.is_empty() {
             eprintln!("usage: fg 数字");
             shell_tx.send(ShellMsg::Continue(self.exit_val)).unwrap(); // シェルを再開
             return true;
         }
 
         // ジョブIDを取得
-        if let Ok(n) = args[1].parse::<usize>() {
+        if let Ok(n) = args[0].parse::<usize>() {
             if let Some((pgid, cmd)) = self.jobs.get(&n) {
                 eprintln!("[{n}] 再開\t{cmd}");
-
-                // フォアグラウンドプロセスに設定
-                self.fg = Some(*pgid);
-                tcsetpgrp(libc::STDIN_FILENO, *pgid).unwrap();
-
-                // ジョブの実行を再開
-                killpg(*pgid, Signal::SIGCONT).unwrap();
+                let pgid = *pgid;
+                self.set_foreground(Some(pgid));
+                if let Err(e) = killpg(pgid, Signal::SIGCONT) {
+                    eprintln!("rush: ジョブの再開に失敗: {e}");
+                    self.set_shell_fg(shell_tx);
+                }
                 return true;
             }
         }
 
         // 失敗
-        eprintln!("{}というジョブは見つかりませんでした", args[1]);
+        eprintln!("{}というジョブは見つかりませんでした", args[0]);
         shell_tx.send(ShellMsg::Continue(self.exit_val)).unwrap(); // シェルを再開
         true
     }
 }
 
-
 /// システムコール呼び出しのラッパ。EINTRならリトライ
 fn syscall<F, T>(f: F) -> Result<T, nix::Error>
-    where
-        F: Fn() -> Result<T, nix::Error>,
+where
+    F: Fn() -> Result<T, nix::Error>,
 {
     loop {
         match f() {
             Err(nix::Error::EINTR) => (), // リトライ
             result => return result,
-        }
-    }
-}
-
-/// プロセスグループIDを指定してfork & exec
-/// pgidが0の場合は子プロセスのPIDが、プロセスグループIDとなる
-///
-/// - inputがSome(fd)の場合は、標準入力をfdと設定
-/// - outputSome(fd)の場合は、標準出力をfdと設定
-fn fork_exec(
-    pgid: Pid,
-    filename: &str,
-    args: &[&str],
-    input: Option<i32>,
-    output: Option<i32>,
-) -> Result<Pid, DynError> {
-    let filename = CString::new(filename).unwrap();
-    let args: Vec<CString> = args.iter().map(|s| CString::new(*s).unwrap()).collect();
-
-    match syscall(|| unsafe { fork() })? {
-        ForkResult::Parent { child, .. } => {
-            // 子プロセスのプロセスグループIDをpgidに設定
-            setpgid(child, pgid).unwrap();
-            Ok(child)
-        }
-        ForkResult::Child => {
-            // 子プロセスのプロセスグループIDをpgidに設定
-            setpgid(Pid::from_raw(0), pgid).unwrap();
-
-            // 標準入出力を設定
-            if let Some(infd) = input {
-                syscall(|| dup2(infd, libc::STDIN_FILENO)).unwrap();
-            }
-            if let Some(outfd) = output {
-                syscall(|| dup2(outfd, libc::STDOUT_FILENO)).unwrap();
-            }
-
-            // signal_hookで利用されるUNIXドメインソケットとpipeをクローズ
-            for i in 3..=6 {
-                let _ = syscall(|| unistd::close(i));
-            }
-
-            // 実行ファイルをメモリに読み込み
-            match execvp(&filename, &args) {
-                Err(_) => {
-                    unistd::write(libc::STDERR_FILENO, "不明なコマンドを実行\n".as_bytes()).ok();
-                    exit(1);
-                }
-                Ok(_) => unreachable!(),
-            }
         }
     }
 }

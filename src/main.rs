@@ -1,4 +1,5 @@
 mod helper;
+mod parser;
 mod shell;
 
 use helper::DynError;
