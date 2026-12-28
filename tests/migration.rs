@@ -110,6 +110,60 @@ fn review_is_a_diff_and_does_not_execute_or_overwrite_the_input() {
 }
 
 #[test]
+fn report_script_matches_files_streams_and_skipped_branches() {
+    let source = r#"#!/bin/sh
+file='report file'
+printf '%s\000' 'two words' '' > "$file"
+printf '%s' 'tail' >> "$file"
+cat < "$file" | cat && printf '%s\n' 'ok'
+cat missing 2> errors || printf '%s\n' 'fallback'
+cat missing2 2>> errors
+cat missing3 2>&1 | cat
+true || touch unexpected
+false && touch unexpected
+printf '%s' 'literal > && ||' > @notes
+printf final | grep absent
+"#;
+    let original = tempdir().unwrap();
+    let converted = tempdir().unwrap();
+    let a = original.path();
+    let b = converted.path();
+    fs::write(a.join("input.sh"), source).unwrap();
+    let review = run(a, MIGRATE, &["input.sh"]);
+    assert!(review.status.success());
+    let diff = String::from_utf8(review.stdout).unwrap();
+    assert!(diff.contains("+cat < $file | cat &&"));
+    let emitted = run(a, MIGRATE, &["--emit", "input.sh"]);
+    assert!(emitted.status.success(), "{emitted:?}");
+    assert_eq!(
+        fs::read_dir(a).unwrap().count(),
+        1,
+        "must not run any command"
+    );
+    fs::write(b.join("output.rush"), emitted.stdout).unwrap();
+    let old = run(a, "/bin/sh", &["input.sh"]);
+    let new = run(b, RUSH, &["output.rush"]);
+    assert_eq!(old.status.code(), Some(1));
+    assert_eq!(old.status.code(), new.status.code());
+    assert_eq!(old.stdout, new.stdout);
+    assert_eq!(old.stderr, new.stderr);
+    for path in ["report file", "errors", "@notes"] {
+        assert_eq!(
+            fs::read(a.join(path)).unwrap(),
+            fs::read(b.join(path)).unwrap(),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        fs::read(b.join("report file")).unwrap(),
+        b"two words\0\0tail"
+    );
+    for dir in [a, b] {
+        assert!(!dir.join("unexpected").exists());
+    }
+}
+
+#[test]
 fn unsupported_input_never_emits_partial_output() {
     let dir = tempdir().unwrap();
     for (line, reason) in [
@@ -119,6 +173,10 @@ fn unsupported_input_never_emits_partial_output() {
         ("source \"$name\"", "source"),
         ("echo $name", "単語分割"),
         ("echo *.txt", "ファイル名展開"),
+        ("true && eval 'touch marker'", "eval"),
+        ("cat << EXPR", "リダイレクト"),
+        ("echo ok >", "リダイレクト"),
+        ("cat ok ||", "条件演算子"),
     ] {
         let source = format!("#!/bin/sh\nname='hello world'\n{line}\n");
         fs::write(dir.path().join("input.sh"), source).unwrap();

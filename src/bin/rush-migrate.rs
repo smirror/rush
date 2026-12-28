@@ -111,16 +111,34 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
 
     let mut result = indent.to_owned();
     let mut need_program = true;
+    let mut need_path = false;
     while !input.is_empty() {
-        if let Some(rest) = input.strip_prefix('|') {
-            if need_program || rest.starts_with('|') {
-                return Err("パイプの左側にコマンドがないか、未対応の || です");
+        // 空白で分かれた完全な演算子のみ。引用の内部や連結した語は分解しない。
+        let token = input.split([' ', '\t']).next().unwrap();
+        if matches!(
+            token,
+            "&&" | "||" | ">" | ">>" | "<" | "2>" | "2>>" | "2>&1"
+        ) {
+            if need_program || need_path || !result.ends_with([' ', '\t']) {
+                return Err("リダイレクトや条件演算子の前にコマンドと空白が必要です");
+            }
+            need_program = matches!(token, "&&" | "||");
+            need_path = !need_program && token != "2>&1";
+            result.push_str(token);
+            input = &input[token.len()..];
+        } else if let Some(rest) = input.strip_prefix('|') {
+            if need_program || need_path || rest.starts_with('|') {
+                return Err("パイプの左側が未完成か、|| の前後に空白がありません");
             }
             need_program = true;
             result.push('|');
             input = rest;
         } else {
             let (token, rest) = word(input)?;
+            if need_path && matches!(token, "''" | "\"\"") {
+                return Err("リダイレクト先が空です");
+            }
+            need_path = false;
             if need_program {
                 check_program(token)?;
                 need_program = false;
@@ -147,8 +165,11 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
         result.push_str(&input[..input.len() - next.len()]);
         input = next;
     }
+    if need_path {
+        return Err("リダイレクト先が必要です");
+    }
     if need_program {
-        return Err("パイプの右側にコマンドが必要です");
+        return Err("パイプまたは条件演算子の右側にコマンドが必要です");
     }
     Ok(result)
 }
@@ -299,8 +320,19 @@ printf '%s\n' $name $empty '$name' 'a|b'|cat | cat
         for source in [
             "#!/bin/sh -e\nfalse",
             "#!/bin/bash",
-            "cmd || next",
-            "cmd && next",
+            "cmd|| next",
+            "cmd&&next",
+            "cmd ||",
+            "cmd && | next",
+            "cmd > | next",
+            "cmd > > out",
+            "cmd 2>&2",
+            "cmd > ''",
+            "cmd << EOF",
+            "cmd >",
+            "cmd | > out",
+            "cmd && eval 'touch marker'",
+            "cmd || prompt reset",
             "cmd;next",
             "cmd | | next",
             "cmd | n='a'",
