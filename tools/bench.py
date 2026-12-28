@@ -73,7 +73,15 @@ def trial(argv, no_preview):
             os.write(fd, b"\r")
             launch = expect(b"RUSH_OKZ\r\n") - start
             expect(PROMPT.encode())
-            os.write(fd, b"exit\r")
+
+            # Measure editing a wrapped line, not the time to type its prefix.
+            # End with a distinct marker so earlier partial repaints cannot win.
+            os.write(fd, b"echo " + b"a" * 506 + b"Q")
+            expect(b"Q")
+            start = perf_counter_ns()
+            os.write(fd, b"\x01b\x05~")  # Home, insert, End, append
+            redraw = expect(b"~") - start
+            os.write(fd, b"\x15exit\r")
             # macOS can delay exit until the master drains the last output.
             try:
                 while os.read(fd, 4096):
@@ -85,7 +93,7 @@ def trial(argv, no_preview):
             pid = None
             if status != 0:
                 raise RuntimeError(f"{argv[0]} failed: wait status {status}")
-            return startup, response, launch
+            return startup, response, launch, redraw
         finally:
             signal.alarm(0)
             os.close(fd)
@@ -116,10 +124,13 @@ def main():
                 results[name].append(sample)
 
     print(f"n={args.n}, RUSH_NO_PREVIEW={'1' if no_preview else 'unset'}, median (ms)")
-    print("shell     prompt      input     launch")
+    print("shell     prompt      input     launch   edit512")
     for name, samples in results.items():
         values = [statistics.median(col) / 1e6 for col in zip(*samples)]
         print(f"{name:5}", *(f"{value:10.4f}" for value in values))
+        if args.n > 1:
+            quartiles = [statistics.quantiles(col, method='inclusive') for col in zip(*samples)]
+            print('  IQR', *(f'{(q[2] - q[0]) / 1e6:10.4f}' for q in quartiles))
 
 
 if __name__ == "__main__":
