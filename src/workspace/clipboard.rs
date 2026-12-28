@@ -107,6 +107,20 @@ fn only_explicit_clipboard_flag_reads() {
             Ok(bytes.clone())
         }
     };
+    // Exercise the same discovery → parser → dispatch path as a fuzzy Tab.
+    let paths = crate::completion::candidates("", ",clp", false, false, std::time::Instant::now());
+    assert_eq!(paths, ["./--clipboard"]);
+    let completed = parser::parse(&format!("image test {}", paths[0]))
+        .unwrap()
+        .remove(0)
+        .resolve(true, Ok)
+        .unwrap()
+        .commands
+        .remove(0);
+    assert!(!completed.clipboard_request);
+    ws.dispatch(&completed, read).unwrap().unwrap();
+    assert_eq!(reads.get(), 0);
+    assert_eq!(ws.lookup("test").unwrap(), bytes);
     for line in [
         "image test *",
         "image test --clip*",

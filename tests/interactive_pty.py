@@ -13,6 +13,9 @@ def search(home):
     root = Path(home)
     (root / '.rush_history').write_text('#V2\necho token-older\necho token-newer\ntouch marker\n')
     (root / 'Winter Sun | Moon').write_text('matched-file\n')
+    from workspace_pty import PNG
+    (root / '--clipboard').write_bytes(PNG)
+    (root / '-rf').write_text('literal option file')
     (root / '.rushrc').write_text("alias printunique='echo alias-ok'\n")
 
     def check(fd, command, until):
@@ -29,6 +32,15 @@ def search(home):
         assert not (root / 'marker').exists()
         assert 'matched-file' in command('cat ,wsm\t')
         assert 'alias-ok' in command(',prtuq\t')
+        os.write(fd, b'image test ,clp\t')
+        until(b'image test ./--clipboard')  # never submit an unprotected flag
+        assert 'PNG 1x1' in command('')
+        assert 'identical' in command('cmp ./--clipboard @file:test && echo identical')
+        assert 'literal option file' in command('cat ,rf\t')
+        os.write(fd,b'rm ,rf\t')
+        until(b'rm ./-rf')
+        command('\x15echo cancelled')
+        assert (root / '-rf').read_text() == 'literal option file'
         assert ',wsm' in command("echo ',wsm'")
         assert ',missing' in command('echo ,missing\t')
     session(home, check)

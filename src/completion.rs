@@ -289,7 +289,16 @@ pub fn candidates(
     }
     names
         .into_iter()
-        .map(|s| escape(&format!("{base}{s}")))
+        .map(|s| {
+            let path = format!("{base}{s}");
+            // A filename inserted by Tab must remain an operand. In particular,
+            // fuzzy matches can introduce a leading '-' that wasn't typed.
+            if !command && path.starts_with('-') {
+                escape(&format!("./{path}"))
+            } else {
+                escape(&path)
+            }
+        })
         .collect()
 }
 
