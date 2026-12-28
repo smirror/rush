@@ -2,7 +2,7 @@
 
 ## 公開範囲
 
-Phase 0 の 5 コミット（`382cb61..3cd8eef`）のみ通常 push した。以下はジョブ制御と FIFO の修正後に、取得先・送信先とリモートの実際の ref を再照合した記録。ローカルの追跡ブランチではなく Git と GitHub API の両方で照合した。この記録以降のジョブ制御の修正も含め、追加の push は行っていない。
+今回の作業で承認を受けて通常 push したのは Phase 0 の 5 コミット（`382cb61..3cd8eef`）。以下はジョブ制御と FIFO の修正後に Git と GitHub API で照合した**当時の記録**。再開時にはリモートの状態が変わっていた。
 
 ```console
 $ date -u +%FT%TZ
@@ -32,7 +32,22 @@ $ git ls-remote origin refs/heads/main
 3cd8eef02767264e5b66377bbd1dc5413ab46784	refs/heads/main
 ```
 
-## 回帰検証（macOS、`eeb1083`）
+### 再開後の照合
+
+再開時には `origin/main` が `3ff906e`（Phase 0 から 15 コミット先）を指していた。追跡 ref の reflog には `update by push` とあるが、誰が更新したかは未確認。再開後は push も巻き戻しも行わず、ローカルで修正した。修正後の照合結果は次のとおり。
+
+```console
+$ git remote get-url --push --all origin
+https://github.com/smirror/rush
+$ git ls-remote origin refs/heads/main
+3ff906eb77a31004f3a3fe0820563a59aa688138	refs/heads/main
+$ git rev-list --count 3cd8eef..3ff906e
+15
+$ git rev-parse HEAD
+ee84c0566ec9779641c373b793c5df38957bdb09
+```
+
+## 回帰検証（macOS、`ee84c05`）
 
 `cargo fmt --all --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo test -q`、`cargo build --bins`、`cargo build --release --bins` はすべて終了コード 0。Rust テストは rush 15、rush-migrate 4、言語 11、移行比較 6、シェル 8 の計 44 件合格。性能測定は[測定記録](performance.md)を参照。
 
@@ -43,6 +58,7 @@ PASS: foreground stdin before/after Ctrl-Z and fg, single and three stages
 PASS: FIFO reader &, spawn input/output, wait, cancel and prompt recovery
 PASS: Ctrl-C interrupts wait only; session, job and subsequent wait survive
 PASS: foreground script reads stdin; background and null-stdin preserve Bash tty
+PASS: nested rush under rush/Bash, stop blocks next statement, fg, interrupt and reap
 PASS: same pipeline, let, function, if/for on PTY and in script
 live PTY: OK
 workspace: xterm-256color OK
@@ -56,5 +72,7 @@ workspace: xterm-kitty OK
 
 - `eeb1083`（`interrupt_wait`）：修正前は `wait` 中に Ctrl+C を送ると PTY が EOF になった。修正後は FIFO を待つ単独・2 段の両方で、不明な ID の診断、割り込み後の失敗表示、セッション変数と同じ PID のジョブの存続を確認した。FIFO へ書き込んで再度 `wait` すると、出力が届き、ジョブ一覧から消えた。
 - `eeb1083`（`parent_ownership`）：ジョブ制御が有効な対話型 `/bin/bash` からスクリプトを起動した。前面では子が端末を読み、その後は親が入力できた。バックグラウンドでは標準入力が端末の場合と `/dev/null` の場合を試し、子の実行中も前面のプロセスグループが親のままであること、親の入力・子の待機と終了が正常なことを確認した。
+
+- `ee84c05`（`nested_scripts`）：修正前は `rush slow.rush &` → `fg %1` の後も子が前面にならず、5 秒の期限を超えた。修正後は親が rush / Bash、前面起動 / 背景から `fg`、単独 / 多段 / `let` / `pin` を組み合わせた 7 例が合格。6 例では Ctrl+Z 後に `jobs` と `ps` でスクリプトと子の停止を確認し、再開した子の終了前まで次の文がファイルを作らないことを検査した。残る 1 例は `fg` 直後に Ctrl+C。正常終了時だけ次の文が動き、割り込み時は Bash で終了コード 130 を観測した。全例で子の PID 消失、ジョブ一覧からの削除、親の端末入力復帰を確認した。
 
 画像の検証は PTY 上でのデータと表示命令の確認であり、実端末エミュレーターでの描画の確認ではない。
