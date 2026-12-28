@@ -2,6 +2,17 @@
 
 変更前 `00233d7`、実装 `d7c109c`。これは [Phase 5〜7 の結果](daily-verification.md) とは別の検証である。`f31b1fd`（実装・試験は `d7c109c` と同じ）で Linux の実行を確認した。macOS の既定起動は初回 61 回で 4.1990 ms、追加確認では 3 セット各 61 回とも中央値が 4 ms 以下だった。 [操作ガイド](interactive.md)と[測定条件・結果](interactive-performance.md)を参照。
 
+## 監査指摘の修正後（`aeb7770`、実装 `ec4c0b0`）
+
+**修正版の起動は 183 回の中央値 4.237750 ms で、4 ms の目標を未達。** 以下の回帰試験は合格したが、修正前の 3.625083 ms は修正版の合格証拠には使わない。
+
+1. `5d5b615`：[補完](../src/completion.rs)で先頭が `-` のファイルには `./` を付加。[専用ボード試験](../src/workspace/clipboard.rs)で `,clp` → `./--clipboard` を解析し、読み取り 0 回、ファイルの PNG と一致、直接指定のみ 1 回を確認。[隔離 PTY](../tests/interactive_pty.py)でも保護された候補を確認してから Enter を送り、`cmp` で照合。`cat ,rf` は `-rf` の内容を出力し、`rm ,rf` は `./-rf` を表示後に取り消した。
+2. `e0b934e`：説明するかの判定・警告・型診断でコマンドの末尾名を共用。`/bin/rm -rf victim` と `./rm -ri victim` に対する警告と確認指定を [live_pty](../tests/live_pty.py) で照合。Enter を送らず、起動印なし・対象の内容と権限不変を確認。
+3. `ec4c0b0`：`pin` 内の別名を記録と実行の前に一度だけ展開し、ランタイムと `flow` で `Mode::null_input` を共有。[results_pty](../tests/results_pty.py) で `pin listing files`（`files` は `ls -a`）の `null → "ls" → pin [テキスト]` と固定結果、入力転送、式の `cat | wc -c`、`cat &` と回収を確認。
+4. Linux 初回の `jobs_pty` は `interrupt_wait` で `released` を検出できず失敗。バックグラウンド出力が `wait` の入力中に届くと従来のヘルパーが捨てていたため、`aeb7770` で該当する待機入力に限り受信バイトを保持した。送信側の入力エコーは判定に含めない。失敗時の到着時刻は確認できていない。
+
+macOS は下記 fmt、check、Clippy、Rust 61 件、両ビルド、PTY 7 本が通り、試験ヘルパー変更後は `jobs_pty` も再合格。Linux は下記の同一イメージ・ネットワーク遮断環境でローカル依存のみを使い再検証。Rust 60 件、全 7 PTY、両ビルドとスクリプト出力に合格し、`jobs_pty` は追加 2 回を含めて連続 3 回合格した。試験コンテナと一時領域の消失、Docker Desktop 停止を確認。画像の表示処理は変更しておらず、実端末は下記の既測定を参照する。
+
 ## macOS arm64
 
 ```sh
