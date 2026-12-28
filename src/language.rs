@@ -134,7 +134,7 @@ fn word(s: &str) -> (&str, &str) {
     (&s[..end], s[end..].trim_start())
 }
 
-fn identifier(s: &str) -> Result<&str, String> {
+pub(crate) fn identifier(s: &str) -> Result<&str, String> {
     if s.is_empty()
         || s.as_bytes()[0].is_ascii_digit()
         || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')

@@ -8,7 +8,7 @@ use nix::{
     unistd::{getpgrp, Pid},
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions},
     io::{self, PipeReader, PipeWriter, Read},
     os::{fd::AsRawFd, unix::process::CommandExt},
@@ -169,7 +169,7 @@ fn reap(pgid: Pid, last: Pid, progress: Monitor, mode: Mode) {
 // 専用入口を経由し、子が転送を適用してから同じ PID で目的のコマンドに移る。
 pub const STAGE: &str = "--rush-internal-stage";
 
-fn process(cmd: &Command) -> io::Result<Process> {
+fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
     let mut p = if cmd.redirects.is_empty() {
         Process::new(&cmd.program)
     } else {
@@ -198,6 +198,7 @@ fn process(cmd: &Command) -> io::Result<Process> {
         helper
     };
     p.args(&cmd.args);
+    env.apply(&mut p);
     Ok(p)
 }
 
@@ -248,8 +249,36 @@ pub fn exec_stage(
     ))
 }
 
+// 実行中の待機スレッドと競合しないよう、親の環境は書き換えない。
+#[derive(Default)]
+pub struct Environment(BTreeMap<String, Option<String>>);
+impl Environment {
+    pub fn set(&mut self, name: &str, value: Option<String>) -> Result<(), String> {
+        if value.as_ref().is_some_and(|v| v.contains('\0')) {
+            return Err("環境変数に NUL は使えません".into());
+        }
+        self.0.insert(name.to_owned(), value);
+        Ok(())
+    }
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.0
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| std::env::var(name).ok())
+    }
+    fn apply(&self, p: &mut Process) {
+        for (name, value) in &self.0 {
+            if let Some(value) = value {
+                p.env(name, value);
+            } else {
+                p.env_remove(name);
+            }
+        }
+    }
+}
+
 fn stage(
-    cmd: &Command,
+    process: io::Result<Process>,
     group: Option<Pid>,
     input: Option<PipeReader>,
     last: bool,
@@ -257,7 +286,7 @@ fn stage(
     capture: Option<&(PipeWriter, PipeWriter)>,
     prepare: &impl Fn(&mut Process) -> io::Result<()>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
-    let mut p = process(cmd)?;
+    let mut p = process?;
     if mode != Mode::Script {
         p.process_group(group.map_or(0, Pid::as_raw));
     }
@@ -289,6 +318,7 @@ fn stage(
 
 pub fn launch(
     commands: &[Command],
+    env: &Environment,
     label: &str,
     mode: Mode,
     capture: Option<&(PipeWriter, PipeWriter)>,
@@ -298,7 +328,7 @@ pub fn launch(
     let mut input = None;
     for (index, cmd) in commands.iter().enumerate() {
         let result = stage(
-            cmd,
+            process(cmd, env),
             children.first().copied(),
             input,
             index + 1 == commands.len(),
@@ -386,13 +416,20 @@ pub struct Output {
 }
 
 impl Capture {
-    pub fn spawn(commands: &[Command], label: &str, mode: Mode) -> io::Result<Self> {
+    pub fn spawn(
+        commands: &[Command],
+        env: &Environment,
+        label: &str,
+        mode: Mode,
+    ) -> io::Result<Self> {
         let start = Instant::now();
         let (out, stdout) = io::pipe()?;
         let (err, stderr) = io::pipe()?;
         let out = collect(out);
         let err = collect(err);
-        let job = launch(commands, label, mode, Some(&(stdout, stderr)), |_| Ok(()))?;
+        let job = launch(commands, env, label, mode, Some(&(stdout, stderr)), |_| {
+            Ok(())
+        })?;
         Ok(Self {
             job,
             start,

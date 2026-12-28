@@ -58,7 +58,7 @@ fn word(input: &str) -> Check<(&str, &str)> {
 fn check_program(program: &str) -> Check<()> {
     match program {
         "eval" => Err("eval は実行時にコードを解釈します"),
-        "pin" | "pins" | "compare" | "recall" | "unpin" | "image" => {
+        "pin" | "pins" | "compare" | "recall" | "unpin" | "image" | "path" => {
             Err("rush のワークスペース用コマンドと名前が衝突します")
         }
         _ if program.starts_with('@') => Err("rush の固定結果の参照と衝突します"),

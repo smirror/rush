@@ -4,6 +4,7 @@ use crate::{
     live::Live,
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Capture, Job, Mode, State},
+    settings::{self, Settings},
     workspace::Workspace,
 };
 use nix::{
@@ -84,6 +85,7 @@ pub struct Shell {
     jobs: BTreeMap<usize, (Job, Inputs)>,
     next_id: usize,
     captures: BTreeMap<usize, (Capture, Inputs)>,
+    settings: Settings,
     workspace: Workspace,
     status: i32,
     exit: Option<i32>,
@@ -98,6 +100,7 @@ impl Shell {
             jobs: BTreeMap::new(),
             next_id: 1,
             captures: BTreeMap::new(),
+            settings: Settings::default(),
             workspace: Workspace::default(),
             status: 0,
             exit: None,
@@ -169,6 +172,9 @@ impl Shell {
     fn repl(&mut self, language: &mut Language) -> Result<(), DynError> {
         let interactive = self.interactive;
         let history = self.history.take().filter(|_| interactive);
+        if let Some(path) = &history {
+            self.settings.load(&path.with_file_name(".rushrc"));
+        }
         let mut rl = Editor::<Live, DefaultHistory>::new()?;
         if interactive && std::env::var_os("RUSH_NO_PREVIEW").is_none() {
             rl.set_helper(Some(Live::default()));
@@ -267,8 +273,10 @@ impl Shell {
             let name = first.args.remove(0);
             self.workspace.validate_name(&name)?;
             first.program = first.args.remove(0);
-            let capture = Capture::spawn(&plan.commands, line, self.mode(false))
-                .map_err(|e| e.to_string())?;
+            settings::expand(&self.settings.aliases, first);
+            let capture =
+                Capture::spawn(&plan.commands, &self.settings.env, line, self.mode(false))
+                    .map_err(|e| e.to_string())?;
             let output = self.collect(capture, false)?;
             io::stderr()
                 .write_all(&output.stderr)
@@ -279,21 +287,22 @@ impl Shell {
             return Ok(output.status);
         }
         if plan.commands.iter().any(|c| {
-            matches!(
-                c.program.as_str(),
-                "exit"
-                    | "cd"
-                    | "jobs"
-                    | "fg"
-                    | "bg"
-                    | "wait"
-                    | "image"
-                    | "compare"
-                    | "unpin"
-                    | "recall"
-                    | "pins"
-                    | "pin"
-            )
+            settings::directive(&c.program)
+                || matches!(
+                    c.program.as_str(),
+                    "exit"
+                        | "cd"
+                        | "jobs"
+                        | "fg"
+                        | "bg"
+                        | "wait"
+                        | "image"
+                        | "compare"
+                        | "unpin"
+                        | "recall"
+                        | "pins"
+                        | "pin"
+                )
         }) {
             if plan.commands.len() != 1 || plan.background || !plan.commands[0].redirects.is_empty()
             {
@@ -304,6 +313,7 @@ impl Shell {
         let tty = self.terminal(!plan.background);
         let job = match runtime::launch(
             &plan.commands,
+            &self.settings.env,
             line,
             self.mode(plan.background),
             None,
@@ -339,6 +349,9 @@ impl Shell {
     }
 
     fn builtin(&mut self, c: &Command) -> Result<i32, String> {
+        if settings::directive(&c.program) {
+            return self.settings.apply(c).map(|_| 0);
+        }
         if let Some(result) = self.workspace.run(&c.program, &c.args) {
             return result.map(|_| 0);
         }
@@ -409,7 +422,14 @@ impl Shell {
         vars: &Variables,
     ) -> Result<(Pipeline, Inputs), String> {
         let mut inputs = Vec::new();
-        let resolved = plan.resolve(|word| {
+        let mut resolved = plan.resolve(|word| {
+            if let Some(name) = word.strip_prefix("$env.") {
+                return self
+                    .settings
+                    .env
+                    .get(name)
+                    .ok_or_else(|| format!("未定義の環境変数: {name:?}"));
+            }
             if let Some(name) = word.strip_prefix('$') {
                 return vars.expand(name);
             }
@@ -435,6 +455,9 @@ impl Shell {
             inputs.push(file.into_temp_path());
             Ok(path)
         })?;
+        for cmd in &mut resolved.commands {
+            settings::expand(&self.settings.aliases, cmd);
+        }
         Ok((resolved, inputs))
     }
 
@@ -476,8 +499,13 @@ impl Host for Shell {
             return Err("式では & の代わりに spawn を使ってください".into());
         }
         let (plan, inputs) = self.resolve(plan, vars)?;
-        let capture = Capture::spawn(&plan.commands, line, self.mode(background))
-            .map_err(|e| e.to_string())?;
+        let capture = Capture::spawn(
+            &plan.commands,
+            &self.settings.env,
+            line,
+            self.mode(background),
+        )
+        .map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
         self.captures.insert(id, (capture, inputs));

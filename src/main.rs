@@ -3,6 +3,7 @@ mod language;
 mod live;
 mod parser;
 mod runtime;
+mod settings;
 mod shell;
 mod workspace;
 
