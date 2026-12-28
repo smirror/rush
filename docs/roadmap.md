@@ -4,6 +4,14 @@
 
 ## 現在地
 
+Phase 8〜10 の実装は [操作ガイド](interactive.md)、[検証と未達項目](interactive-verification.md)、[性能測定](interactive-performance.md) を参照。起動 4 ms は判定条件であり、改善率だけでは達成としない。
+
+- Phase 8：`d932772` AppKit 遅延読み込み、`329fe20` 大量ファイル補完、`10627a7` 危険操作と型の診断。
+- Phase 9：`67a87ed` 履歴検索とあいまい補完、`f1ddc9c` Git・移動履歴、`f0ca592` 複数行と構文強調、`6bca362` 設定再読込。
+- Phase 10：`f790c13` タイムライン・パイプ表示、`15ea8dc` 表、`51ee3a1` 保存・復元、`d22c41f` 画像の拡縮・並列比較、`d7c109c` sh・zsh の移行。
+
+## Phase 0〜7 の記録
+
 Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力・移行機能を実装した。macOS と Linux（aarch64 コンテナ）で動作を確認した。全 CLI や端末を網羅するものではない。以下は macOS での完了条件と検証方法。テストは [README の手順](../README.md) で実行できる。[Phase 0〜4 の検証記録](verification.md)と [Phase 5〜7 の検証記録](daily-verification.md)を参照。
 
 ### Phase 0 — 対話の基準点（`3cd8eef`）

@@ -4,7 +4,7 @@ Rust 製の対話型 Unix シェル。普段はコマンドを書くだけ。繰
 
 ## 起動する
 
-Rust の stable ツールチェーンと Cargo を使用する。[検証環境](docs/daily-verification.md)は macOS（Rust 1.99.1）と Linux aarch64 コンテナ（Rust 1.100.1）。リポジトリのルートから起動する。
+Rust の stable ツールチェーンと Cargo を使用する。[Phase 8〜10 の検証記録](docs/interactive-verification.md)に環境と確認範囲を記載した。リポジトリのルートから起動する。
 
 ```sh
 cargo run
@@ -51,15 +51,17 @@ ls src/*.rs
 | やりたいこと | 入口 |
 |---|---|
 | 入力中に作用や引数候補を見る | [説明と Tab 補完](docs/live.md)。`chmod 755 src` と入力し、**実行せず Ctrl+U で消す** |
+| Ctrl+R で検索、`,sm` + Tab であいまい補完、Ctrl+J で複数行編集、Git 表示、履歴ジャンプ、設定再読込 | [対話の使い方](docs/interactive.md) |
+| `timeline` と `flow` で実行結果を追う、`table` で JSON・CSV を見る、`session` で固定結果を保存・復元する、`view` で PNG を比較する | [結果の調査と再利用](docs/interactive.md) |
 | コマンドを非同期実行する、JSON を読む | [関数・spawn・await・cancel・結果 API](docs/language.md) |
 | 結果を `compare --side` で並べる、ファイルや macOS のクリップボードから PNG を入力する | [ワークスペース](docs/workspace.md) |
-| 既存の sh スクリプトを移行する | [rush-migrate](docs/migration.md)。まず `cargo run --bin rush-migrate -- example.sh` で差分を確認 |
+| 既存の sh・zsh スクリプトを移行する | [rush-migrate](docs/migration.md)。まず `cargo run --bin rush-migrate -- example.sh` で差分を確認 |
 
 POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `bash script.sh` で実行する。未引用の引数で `*` と `?` を展開する。一致しない場合はエラー。`**` と `;` での文の連結は未対応。未引用の `$name` は 1 語全体の場合だけ展開し、`"$name"` は文字列として渡す。
 
 ## 開発
 
-[設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [日常操作の性能測定](docs/daily-performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
+[設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [対話性能の測定](docs/interactive-performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
 
 ```sh
 cargo fmt --all --check
