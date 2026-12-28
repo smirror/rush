@@ -320,6 +320,7 @@ impl Shell {
                     c.program.as_str(),
                     "exit"
                         | "cd"
+                        | "reload"
                         | "dirs"
                         | "jump"
                         | "jobs"
@@ -403,6 +404,15 @@ impl Shell {
                     .or_else(dirs::home_dir)
                     .ok_or("cd: HOME not set")?;
                 self.visits.change(&path)?;
+            }
+            "reload" => {
+                if !self.interactive || !c.args.is_empty() {
+                    return Err("usage: reload (対話専用)".into());
+                }
+                let path = dirs::home_dir()
+                    .ok_or("reload: HOME not set")?
+                    .join(".rushrc");
+                self.settings.reload(&path)?;
             }
             "dirs" if c.args.is_empty() => self.visits.show(),
             "jump" if c.args.len() == 1 => self.visits.jump(&c.args[0])?,

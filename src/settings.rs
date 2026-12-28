@@ -56,38 +56,54 @@ pub fn directive(name: &str) -> bool {
 
 impl Settings {
     pub fn load(&mut self, path: &Path) {
-        let read = || -> io::Result<String> {
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
-                .open(path)?;
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::other("通常ファイルが必要です"));
+        match Self::read(path) {
+            Ok(text) => {
+                let _ = self.parse(&text, false);
             }
-            let mut text = String::new();
-            file.take(65537).read_to_string(&mut text)?;
-            if text.len() > 65536 {
-                return Err(io::Error::other("設定は 64 KiB までです"));
-            }
-            Ok(text)
-        };
-        let source = match read() {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(e) => {
-                eprintln!("rush: .rushrc: {e}");
-                return;
-            }
-        };
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => eprintln!("rush: .rushrc: {e}"),
+        }
+    }
+
+    pub fn reload(&mut self, path: &Path) -> Result<(), String> {
+        let text = Self::read(path).map_err(|e| format!("reload: {path:?}: {e}"))?;
+        let mut next = Settings::default();
+        next.parse(&text, true)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn read(path: &Path) -> io::Result<String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("通常ファイルが必要です"));
+        }
+        let mut text = String::new();
+        file.take(65537).read_to_string(&mut text)?;
+        if text.len() > 65536 {
+            return Err(io::Error::other("設定は 64 KiB までです"));
+        }
+        Ok(text)
+    }
+
+    fn parse(&mut self, source: &str, strict: bool) -> Result<(), String> {
         for (i, line) in source.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             if let Err(e) = simple(line).and_then(|cmd| self.apply(&cmd)) {
-                eprintln!("rush: .rushrc:{}: {e}", i + 1);
+                let message = format!(".rushrc:{}: {e}", i + 1);
+                if strict {
+                    return Err(message);
+                }
+                eprintln!("rush: {message}");
             }
         }
+        Ok(())
     }
 
     pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {

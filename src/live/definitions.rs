@@ -68,6 +68,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "jump",
     "gitprompt",
     "highlight",
+    "reload",
 ];
 
 #[derive(Copy, Clone)]
@@ -381,6 +382,7 @@ impl Stage {
             "jump" => "移動履歴からディレクトリ変更".into(),
             "gitprompt" => "Git 表示の設定".into(),
             "highlight" => "構文強調の設定".into(),
+            "reload" => "現在の設定を .rushrc で置き換え".into(),
             "ps" => "プロセス一覧".into(),
             "kill" => "シグナルを送信".into(),
             "sleep" => "指定時間待機".into(),

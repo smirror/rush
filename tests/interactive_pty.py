@@ -96,6 +96,29 @@ def editing(home):
     print('PASS: Ctrl+J pending/cancel/edit, 32 columns, Unicode, syntax colors, script equivalence')
 
 
+def reload_settings(home):
+    root = Path(home)
+    rc = root / '.rushrc'
+    rc.write_text("alias oldname='echo initial'\nexport COLOR=first\n")
+    def check(fd, command, until):
+        assert 'initial' in command('oldname')
+        rc.write_text("alias newname='echo added'\nexport COLOR=second\n")
+        command('reload')
+        assert 'removed' in command('oldname || echo removed')
+        assert 'added second' in command('newname $env.COLOR')
+        rc.write_text("alias newname='echo bad'\ntouch marker\n")
+        assert '.rushrc:2' in command('reload')
+        assert not (root / 'marker').exists()
+        rc.rename(root / 'disabled')
+        assert '.rushrc' in command('reload')
+        assert 'added second' in command('newname $env.COLOR')
+        rc.write_text("alias newname='echo recovered'\n")
+        command('reload')
+        assert 'recovered' in command('newname')
+    session(home, check)
+    print('PASS: reload applies a full valid snapshot only; missing/broken files preserve state')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-editor-') as home:
         search(home)
@@ -103,3 +126,5 @@ if __name__ == '__main__':
         navigation(home)
     with tempfile.TemporaryDirectory(prefix='rush-lines-') as home:
         editing(home)
+    with tempfile.TemporaryDirectory(prefix='rush-reload-') as home:
+        reload_settings(home)
