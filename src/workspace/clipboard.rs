@@ -41,10 +41,17 @@ fn isolated_mac_pasteboard_matches_file_and_base64() {
             NSPasteboardTypePNG
         })
     );
-    let captured = png(&board);
-    board.clearContents();
     let mut ws = Workspace::default();
-    ws.pin("paste", captured.unwrap()).unwrap();
+    let cmd = crate::parser::parse("image paste --clipboard")
+        .unwrap()
+        .remove(0)
+        .resolve(true, Ok)
+        .unwrap()
+        .commands
+        .remove(0);
+    let captured = ws.dispatch(&cmd, || png(&board));
+    board.clearContents();
+    captured.unwrap().unwrap();
     ws.image("file", &[path.to_str().unwrap().into()]).unwrap();
     ws.image("data", &["--base64".into(), fixture.into()])
         .unwrap();
@@ -53,4 +60,87 @@ fn isolated_mac_pasteboard_matches_file_and_base64() {
     }
     dir.close().unwrap();
     assert!(!path.exists());
+}
+
+#[cfg(test)]
+#[test]
+fn only_explicit_clipboard_flag_reads() {
+    use super::{Engine, Workspace, STANDARD};
+    use crate::{parser, settings};
+    // Run in a child to keep the working directory of parallel tests unchanged.
+    const KEY: &str = "RUSH_TEST_CLIPBOARD_FIXTURE";
+    if std::env::var_os(KEY).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "workspace::clipboard::only_explicit_clipboard_flag_reads",
+            ])
+            .current_dir(dir.path())
+            .env(KEY, "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        dir.close().unwrap();
+        return;
+    }
+    let bytes=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    let mut file = std::fs::File::create_new("--clipboard").unwrap();
+    std::io::Write::write_all(&mut file, &bytes).unwrap();
+    drop(file);
+    #[cfg(target_os = "macos")]
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    #[cfg(target_os = "macos")]
+    assert!(board.setData_forType(
+        Some(&objc2_foundation::NSData::with_bytes(&bytes)),
+        unsafe { NSPasteboardTypePNG }
+    ));
+    let mut ws = Workspace::default();
+    let aliases = settings::Aliases::from([("img".into(), vec!["image".into()])]);
+    let reads = std::cell::Cell::new(0);
+    let read = || {
+        reads.set(reads.get() + 1);
+        #[cfg(target_os = "macos")]
+        {
+            png(&board)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(bytes.clone())
+        }
+    };
+    for line in [
+        "image test *",
+        "image test --clip*",
+        "image test '--clipboard'",
+        "image test $flag",
+        "image test @pin",
+        "img test --clipboard",
+        "image test --clipboard",
+    ] {
+        let mut cmd = parser::parse(line)
+            .unwrap()
+            .remove(0)
+            .resolve(true, |arg| {
+                Ok(if matches!(arg.as_str(), "$flag" | "@pin") {
+                    "--clipboard".into()
+                } else {
+                    arg
+                })
+            })
+            .unwrap()
+            .commands
+            .remove(0);
+        settings::expand(&aliases, &mut cmd);
+        assert_eq!(cmd.args, ["test", "--clipboard"], "{line}");
+        ws.dispatch(&cmd, read).unwrap().unwrap();
+        assert_eq!(
+            reads.get(),
+            usize::from(line == "image test --clipboard"),
+            "{line}"
+        );
+        assert_eq!(ws.lookup("test").unwrap(), bytes);
+    }
+    #[cfg(target_os = "macos")]
+    board.clearContents();
 }

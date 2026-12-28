@@ -11,6 +11,8 @@ pub enum Redirect<T = String> {
 pub struct Command<T = String> {
     pub program: T,
     pub args: Vec<T>,
+    // 展開後の argv だけではファイル名と明示操作を区別できない。
+    pub clipboard_request: bool,
     pub redirects: Vec<Redirect<T>>,
 }
 
@@ -51,6 +53,9 @@ impl Pipeline<Word> {
         };
         let mut commands = Vec::with_capacity(self.commands.len());
         for cmd in self.commands {
+            let clipboard_request = !cmd.program.literal
+                && cmd.program.value == "image"
+                && matches!(&cmd.args[..], [_, flag] if !flag.literal && flag.value=="--clipboard");
             let program = resolve(cmd.program)?;
             if program.is_empty() {
                 return Err("コマンド名が空です".into());
@@ -84,6 +89,7 @@ impl Pipeline<Word> {
                 });
             }
             commands.push(Command {
+                clipboard_request,
                 program,
                 args,
                 redirects,

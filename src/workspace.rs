@@ -56,8 +56,16 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn run(&mut self, name: &str, args: &[String]) -> Option<Result<(), String>> {
-        Some(match (name, args) {
+    pub fn run(&mut self, command: &crate::parser::Command) -> Option<Result<(), String>> {
+        self.dispatch(command, clipboard::read)
+    }
+
+    fn dispatch(
+        &mut self,
+        command: &crate::parser::Command,
+        read: impl FnOnce() -> Result<Vec<u8>, String>,
+    ) -> Option<Result<(), String>> {
+        Some(match (command.program.as_str(), command.args.as_slice()) {
             ("pins", []) => {
                 for (key, data) in &self.pins {
                     println!("{key}: {} bytes", data.len());
@@ -76,6 +84,10 @@ impl Workspace {
             ("compare", [left, right]) => self.compare(left, right),
             ("compare", [flag, left, right]) if flag == "--side" => self.side(left, right),
             ("compare", _) => Err("usage: compare [--side] LEFT RIGHT".into()),
+            ("image", [key, flag]) if command.clipboard_request && flag == "--clipboard" => self
+                .validate_name(key)
+                .and_then(|_| read())
+                .and_then(|data| self.pin_image(key, data)),
             ("image", [key, input @ ..]) => self.image(key, input),
             ("image", _) => Err(IMAGE_USAGE.into()),
             _ => return None,
@@ -156,7 +168,6 @@ impl Workspace {
     fn image(&mut self, key: &str, input: &[String]) -> Result<(), String> {
         self.validate_name(key)?;
         let data = match input {
-            [flag] if flag == "--clipboard" => clipboard::read()?,
             [flag, encoded] if flag == "--base64" => {
                 if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
                     return Err(TOO_LARGE.into());
@@ -168,6 +179,10 @@ impl Workspace {
             [path] if path != "--base64" => read_image(path).map_err(|e| format!("image: {e}"))?,
             _ => return Err(IMAGE_USAGE.into()),
         };
+        self.pin_image(key, data)
+    }
+
+    fn pin_image(&mut self, key: &str, data: Vec<u8>) -> Result<(), String> {
         if data.len() > MAX_BYTES {
             return Err(TOO_LARGE.into());
         }
@@ -301,16 +316,27 @@ fn show_png(data: &[u8], width: u32, height: u32) {
 mod tests {
     use super::*;
 
+    fn command(program: &str, args: Vec<String>) -> crate::parser::Command {
+        crate::parser::Command {
+            program: program.into(),
+            args,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn failed_replacement_keeps_original_bytes() {
         let mut ws = Workspace::default();
-        assert!(ws.run("cat", &[]).is_none());
+        assert!(ws.run(&command("cat", vec![])).is_none());
         assert!(ws.pin("bad\x1b", vec![]).is_err());
         ws.pin("raw", vec![0, 255]).unwrap();
         assert!(ws.pin("raw", vec![0; MAX_BYTES + 1]).is_err());
         let truncated = STANDARD.encode(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
         assert!(ws
-            .run("image", &["raw".into(), "--base64".into(), truncated])
+            .run(&command(
+                "image",
+                vec!["raw".into(), "--base64".into(), truncated]
+            ))
             .unwrap()
             .is_err());
         assert_eq!(ws.get("raw"), Some([0, 255].as_slice()));
@@ -325,7 +351,9 @@ mod tests {
         assert!(ws.pin("extra", vec![]).is_err());
         ws.pin("0", b"updated".to_vec()).unwrap();
         assert_eq!(ws.get("0"), Some(b"updated".as_slice()));
-        ws.run("unpin", &["0".into()]).unwrap().unwrap();
+        ws.run(&command("unpin", vec!["0".into()]))
+            .unwrap()
+            .unwrap();
         ws.pin("extra", vec![]).unwrap();
     }
 

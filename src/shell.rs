@@ -373,7 +373,7 @@ impl Shell {
         if settings::directive(&c.program) {
             return self.settings.apply(c).map(|_| 0);
         }
-        if let Some(result) = self.workspace.run(&c.program, &c.args) {
+        if let Some(result) = self.workspace.run(c) {
             return result.map(|_| 0);
         }
         let arg = c.args.first();
