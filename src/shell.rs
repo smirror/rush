@@ -179,6 +179,10 @@ impl Shell {
             self.settings.load(&path.with_file_name(".rushrc"));
         }
         let mut rl = Editor::<Live, DefaultHistory>::new()?;
+        if interactive {
+            // Ctrl+J inserts an editable line break. Enter submits the buffer.
+            rl.bind_sequence(rustyline::KeyEvent::ctrl('J'), rustyline::Cmd::Newline);
+        }
         if interactive && std::env::var_os("RUSH_NO_PREVIEW").is_none() {
             rl.set_helper(Some(Live::default()));
         }

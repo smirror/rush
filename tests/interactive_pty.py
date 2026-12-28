@@ -1,5 +1,8 @@
 """Phase 9: only isolated interactive settings, history and repositories."""
 import os
+import fcntl
+import struct
+import termios
 from pathlib import Path
 import tempfile
 import subprocess
@@ -63,8 +66,40 @@ def navigation(home):
     print('PASS: Git branch, dirty, outside, prompt coexistence; jump and missing directory')
 
 
+def editing(home):
+    root = Path(home)
+    script = root / 'edit.rush'
+    script.write_text("echo '犬 | 猫' | cat\necho final\n")
+    binary = Path('target/debug/rush').resolve()
+    expected = subprocess.check_output([binary, script], cwd=root, text=True,
+                                       env=dict(HOME=home, PATH='/usr/bin:/bin'))
+
+    def check(fd, command, until):
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 20, 32, 0, 0))
+        os.write(fd, b'touch marker\necho discard')
+        until(b'discard')
+        assert not (root / 'marker').exists()
+        os.write(fd, b'\x03')
+        until(b'%> ')
+        assert not (root / 'marker').exists()
+        command('highlight on')
+        os.write(fd, "echo '犬 | 猫' | cat\necho finax".encode())
+        data = until(b'finax')
+        assert b'\x1b[32m' in data and b'\x1b[35m' in data, data[-120:]
+        result = command('\x7fl')
+        assert expected in result.replace('\r', ''), result[-120:]
+        command('highlight off')
+        os.write(fd, b"echo 'plain' | cat")
+        assert b'\x1b[32m' not in until(b'| cat')
+        command('\x15echo done')
+    session(home, check)
+    print('PASS: Ctrl+J pending/cancel/edit, 32 columns, Unicode, syntax colors, script equivalence')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-editor-') as home:
         search(home)
     with tempfile.TemporaryDirectory(prefix='rush-nav-') as home:
         navigation(home)
+    with tempfile.TemporaryDirectory(prefix='rush-lines-') as home:
+        editing(home)

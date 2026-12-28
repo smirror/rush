@@ -2,7 +2,6 @@
 use crate::settings::{Aliases, Settings};
 use rustyline::{
     completion::Completer,
-    highlight::Highlighter,
     hint::{Hint, Hinter},
     validate::Validator,
     Context, Helper,
@@ -13,6 +12,7 @@ const MAX_BYTES: usize = 4096;
 const MAX_TOKENS: usize = 96;
 const MAX_CHARS: usize = 120;
 const LIMIT: &str = "上限超過のため省略";
+mod color;
 mod definitions;
 use definitions::{Stream, COMMANDS};
 const MODES: &[&str] = &["600", "644", "700", "755"];
@@ -23,6 +23,7 @@ pub struct Live {
     path: Option<String>,
     aliases: Aliases,
     suggest: bool,
+    color: bool,
 }
 
 impl Default for Live {
@@ -32,12 +33,12 @@ impl Default for Live {
             path: None,
             aliases: Aliases::default(),
             suggest: false,
+            color: false,
         }
     }
 }
 
 impl Helper for Live {}
-impl Highlighter for Live {}
 impl Validator for Live {}
 
 // 右矢印で挿入するのは履歴の差分だけ。作用の説明は表示専用。
@@ -58,6 +59,12 @@ impl Hinter for Live {
 
     fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<Explanation> {
         let start = Instant::now();
+        let multiline = line.contains('\n');
+        let line = if multiline {
+            line[..pos].rsplit('\n').next().unwrap_or_default()
+        } else {
+            line
+        };
         let text = match self.scan(line, false, start) {
             Ok(edit) => edit.summary,
             Err(Issue::Syntax(at, reason)) => {
@@ -83,6 +90,7 @@ impl Hinter for Live {
             hint.push_str(&text);
         }
         let suffix = if self.suggest
+            && !multiline
             && line.len() == pos
             && (2..=MAX_BYTES).contains(&pos)
             && !line.starts_with(char::is_whitespace)
@@ -193,6 +201,9 @@ enum Issue {
 impl Live {
     pub fn configure(&mut self, settings: &Settings) {
         self.path = Some(settings.env.get("PATH").unwrap_or_default());
+        self.color = settings.highlight
+            && std::env::var_os("NO_COLOR").is_none()
+            && std::env::var("TERM").as_deref() != Ok("dumb");
         self.aliases.clone_from(&settings.aliases);
         self.suggest = settings.suggest;
     }
