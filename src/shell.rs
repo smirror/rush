@@ -6,6 +6,7 @@ use crate::{
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Capture, Job, Mode, State},
     settings::{self, Settings},
+    timeline::Destination,
     workspace::Workspace,
 };
 use nix::{
@@ -282,11 +283,32 @@ impl Shell {
             {
                 continue;
             }
-            let (plan, inputs) = self.resolve(plan, vars)?;
-            let record = !matches!(plan.commands[0].program.as_str(), "timeline" | "flow");
-            let entry = record.then(|| self.timeline.begin(&plan, false));
+            let (mut plan, inputs) = self.resolve(plan, vars)?;
+            let first = &mut plan.commands[0];
+            let record = !matches!(first.program.as_str(), "timeline" | "flow");
+            // Resolve the inner command once, before both recording and launch.
+            let pin = if first.program == "pin" {
+                if first.args.len() < 2 || plan.background {
+                    eprintln!("rush: usage: pin NAME COMMAND ...");
+                    self.status = 1;
+                    continue;
+                }
+                let name = first.args.remove(0);
+                first.program = first.args.remove(0);
+                settings::expand(&self.settings.aliases, first);
+                Some(name)
+            } else {
+                None
+            };
+            let output = if pin.is_some() {
+                Destination::Pin
+            } else {
+                Destination::Stdout
+            };
+            let mode = self.mode(plan.background);
+            let entry = record.then(|| self.timeline.begin(&plan, mode, output));
             let job = self.next_id;
-            self.status = match self.pipeline(line, plan, inputs) {
+            self.status = match self.pipeline(line, plan, inputs, pin) {
                 Ok(status) => status,
                 Err(e) => {
                     eprintln!("rush: {e}");
@@ -301,16 +323,15 @@ impl Shell {
         Ok(self.status)
     }
 
-    fn pipeline(&mut self, line: &str, mut plan: Pipeline, inputs: Inputs) -> Result<i32, String> {
-        let first = &mut plan.commands[0];
-        if first.program == "pin" {
-            if first.args.len() < 2 || plan.background {
-                return Err("usage: pin NAME COMMAND ...".into());
-            }
-            let name = first.args.remove(0);
+    fn pipeline(
+        &mut self,
+        line: &str,
+        plan: Pipeline,
+        inputs: Inputs,
+        pin: Option<String>,
+    ) -> Result<i32, String> {
+        if let Some(name) = pin {
             self.workspace.validate_name(&name)?;
-            first.program = first.args.remove(0);
-            settings::expand(&self.settings.aliases, first);
             let capture =
                 Capture::spawn(&plan.commands, &self.settings.env, line, self.mode(false))
                     .map_err(|e| e.to_string())?;
@@ -579,7 +600,8 @@ impl Host for Shell {
         .map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
-        let entry = self.timeline.begin(&plan, true);
+        let mode = self.mode(background);
+        let entry = self.timeline.begin(&plan, mode, Destination::Capture);
         self.timeline.finish(entry, 0, Some(id));
         self.captures.insert(id, (capture, inputs));
         Ok(id)

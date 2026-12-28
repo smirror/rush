@@ -25,6 +25,21 @@ def timeline(home):
         command('wait 1')
         assert '未回収' not in command('timeline')
         assert '記録なし' in command('flow 999')
+        command("alias files='ls -a'")
+        command('pin listing files')
+        assert 'null → "ls" → pin [テキスト]' in command('flow')
+        assert 'data' in command('recall listing')
+        command('pin copied cat <data')
+        assert '<file → "cat" → pin' in command('flow')
+        assert 'ok' in command('cmp data @file:copied && echo ok')
+        command('let empty = cat | wc -c')
+        captured=command('flow')
+        assert 'null → "cat" → pipe' in captured and 'pipe → "wc" → capture' in captured
+        job=command('cat &').split('[',1)[1].split(']',1)[0]
+        assert job.isdecimal()
+        assert 'null → "cat" → stdout' in command('flow')
+        command('wait '+job)
+        assert '未回収' not in command('timeline')
     session(home,check)
     print('PASS: timeline order, status, explicit reaping, flow, redirects and NUL bytes')
 

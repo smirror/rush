@@ -57,6 +57,12 @@ pub enum Mode {
     Background,
 }
 
+impl Mode {
+    pub fn null_input(self, captured: bool) -> bool {
+        self == Self::Background || captured
+    }
+}
+
 pub struct Job {
     pub pgid: Pid,
     mode: Mode,
@@ -319,7 +325,7 @@ fn stage(
     }
     if let Some(reader) = input {
         p.stdin(reader);
-    } else if mode == Mode::Background || capture.is_some() {
+    } else if mode.null_input(capture.is_some()) {
         p.stdin(Stdio::null());
     }
     if let Some((_, err)) = capture {

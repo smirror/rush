@@ -19,22 +19,34 @@ struct Entry {
     label: String,
     flow: String,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Destination {
+    Stdout,
+    Pin,
+    Capture,
+}
+
 impl Timeline {
-    pub fn begin(&mut self, plan: &Pipeline, capture: bool) -> u64 {
+    pub fn begin(
+        &mut self,
+        plan: &Pipeline,
+        mode: crate::runtime::Mode,
+        output: Destination,
+    ) -> u64 {
         self.next += 1;
         if self.entries.len() == 64 {
             self.entries.pop_front();
         }
         let mut label = String::new();
         let mut flow = String::new();
-        let mut source = "stdin";
-        let pin = plan.commands[0].program == "pin" && !capture;
+        let captured = output != Destination::Stdout;
+        let mut source = if mode.null_input(captured) {
+            "null"
+        } else {
+            "stdin"
+        };
         for (i, c) in plan.commands.iter().take(32).enumerate() {
-            let (program, args) = match (pin && i == 0, c.args.as_slice()) {
-                (true, [_, prog, tail @ ..]) => (prog, tail),
-                _ => (&c.program, c.args.as_slice()),
-            };
-            let name = program.chars().take(48).collect::<String>();
+            let name = c.program.chars().take(48).collect::<String>();
             if i != 0 {
                 label.push_str(" | ");
             }
@@ -42,14 +54,14 @@ impl Timeline {
             let last = i + 1 == plan.commands.len();
             let mut dest = if !last {
                 "pipe"
-            } else if pin {
-                "pin"
-            } else if capture {
-                "capture"
             } else {
-                "stdout"
+                match output {
+                    Destination::Pin => "pin",
+                    Destination::Capture => "capture",
+                    Destination::Stdout => "stdout",
+                }
             };
-            let mut err = if capture || pin {
+            let mut err = if captured {
                 "captured stderr"
             } else {
                 "stderr"
@@ -68,7 +80,7 @@ impl Timeline {
                     }
                 }
             }
-            let kind = live::stream_kind(program, args);
+            let kind = live::stream_kind(&c.program, &c.args);
             let _ = writeln!(
                 flow,
                 "  {}: {source} → {name:?} → {dest} [{kind}] 2→{err}",
