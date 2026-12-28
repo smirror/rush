@@ -220,6 +220,24 @@ impl Host for Recorder {
 }
 
 #[test]
+fn preview_selects_the_same_command_as_the_evaluator() {
+    for (statement, background) in [
+        ("let x = rm -rf victim", false),
+        ("let x=spawn rm -i victim", true),
+        ("let x = (printf 'a)b' | cat).text()", false),
+        (r"let x = (echo data >victim\).text\(\)).text()", false),
+        ("for line in (cat data).lines() {\n}", false),
+    ] {
+        let (inner, capture) =
+            language::editing_command(statement.lines().next().unwrap()).unwrap();
+        assert!(capture);
+        let mut host = Recorder::default();
+        Language::default().eval(statement, &mut host).unwrap();
+        assert_eq!(host.0[0], format!("capture {background}: {inner}"));
+    }
+}
+
+#[test]
 fn definitions_persist_across_inputs_and_errors_restore_local_bindings() {
     let mut lang = Language::default();
     let mut host = Recorder::default();

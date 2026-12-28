@@ -183,6 +183,7 @@ struct Edit<'a> {
     summary: String,
     stage: Stage,
     redirect: Option<(&'static str, usize)>,
+    capture: bool,
     prefix: &'a str,
 }
 
@@ -232,7 +233,10 @@ impl Live {
         let alias = edit.stage.expand(&self.aliases);
         // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
         // single additional expansion for the inner executable, not its args.
-        let pin = upstream.is_none() && edit.stage.words[0] == "pin" && edit.stage.words.len() >= 3;
+        let pin = !edit.capture
+            && upstream.is_none()
+            && edit.stage.words[0] == "pin"
+            && edit.stage.words.len() >= 3;
         let inner_alias = if pin {
             edit.stage.words.drain(..2);
             edit.stage.expand(&self.aliases)
@@ -266,8 +270,20 @@ impl Live {
         if let Some(at) = line.find('\0') {
             return Err(Issue::Syntax(at, "NUL 文字は使えません"));
         }
-        let mut edit = Edit::default();
-        let mut rest = line;
+        let Some((command, capture)) = crate::language::editing_command(line) else {
+            return Ok(Edit::default());
+        };
+        // Never apply an edit to a prefix inside an already closed expression
+        // when the cursor is in its .field() suffix or block delimiter.
+        let offset = command.as_ptr() as usize - line.as_ptr() as usize;
+        if tab && offset + command.len() != line.len() {
+            return Ok(Edit::default());
+        }
+        let mut edit = Edit {
+            capture,
+            ..Edit::default()
+        };
+        let mut rest = command;
         let mut upstream = None;
         let mut required = None;
         let mut tokens = 0;
@@ -283,7 +299,7 @@ impl Live {
                 return Err(Issue::Limit);
             }
             tokens += 1;
-            let at = line.len() - rest.len();
+            let at = offset + command.len() - rest.len();
             let op = [
                 "2>&1", "2>>", "2>", ">>", ">", "<", "&&", "||", "|", "&", ";", "\n", "\r",
             ]
@@ -622,6 +638,58 @@ mod tests {
             assert!(!preview(line).contains("型注意"));
         }
         assert!(!preview("ls '\x1b[2J'").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn expression_diagnostics_follow_language_boundaries() {
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        let mut live = Live::default();
+        live.aliases
+            .insert("safe".into(), vec!["rm".into(), "-i".into()]);
+        live.aliases
+            .insert("force".into(), vec!["rm".into(), "-rf".into()]);
+        for (line, expected) in [
+            ("let x = rm -rf victim", "再帰削除（確認なし指定）"),
+            ("let job=spawn safe -rf victim", "再帰削除（確認なし指定）"),
+            ("let res = (force -i victim).text()", "再帰削除（確認指定）"),
+            (
+                "let res = (./rm -rf 'a)b').status",
+                "再帰削除（確認なし指定）",
+            ),
+            (
+                r"let x = (cat a\)b | safe -rf victim).text()",
+                "再帰削除（確認なし指定）",
+            ),
+            ("let x = (rm -r --unknown victim", "確認動作は不明"),
+            ("if /bin/rm -rf victim {", "再帰削除（確認なし指定）"),
+            (
+                "for x in (force -i victim).lines() {",
+                "再帰削除（確認指定）",
+            ),
+        ] {
+            let hint = live.hint(line, line.len(), &ctx).unwrap();
+            let text = hint.display();
+            assert!(
+                text.contains("警告: 再帰削除") && text.contains(expected),
+                "{line}: {text}"
+            );
+        }
+        for line in [
+            "let x = 'rm -rf victim'",
+            "let x = await job",
+            "let x = (echo 'rm -rf victim').text()",
+            "if x == 'rm -rf' {",
+            "for x in values.lines() {",
+            "let x = mystery victim",
+        ] {
+            assert!(
+                live.hint(line, line.len(), &ctx)
+                    .is_none_or(|h| !h.display().contains("警告:")),
+                "{line}"
+            );
+        }
+        assert!(preview("let rows = (gzip -c file | jq .).text()").contains("型注意: gzip → JSON"));
     }
 
     #[test]

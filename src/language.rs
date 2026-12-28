@@ -162,6 +162,61 @@ pub(crate) fn command_expr(expr: &str) -> Result<(&str, &str), String> {
     Err("コマンドを閉じる ) が必要です".into())
 }
 
+fn is_atom(expr: &str, head: &str, args: &str) -> bool {
+    expr.starts_with(['\'', '"', '$'])
+        || expr.parse::<i64>().is_ok()
+        || (args.is_empty()
+            && head
+                .split_once('.')
+                .is_some_and(|(name, _)| identifier(name).is_ok()))
+}
+
+/// Return the executable part of a statement without evaluating any values.
+/// Keep incomplete parentheses editable and use the evaluator's delimiter
+/// rules, including quoted and escaped closing parentheses.
+pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
+    let (head, rest) = word(line.trim_start());
+    let header = rest.strip_suffix(" {").unwrap_or(rest);
+    let expr = match head {
+        "let" => {
+            let (name, rhs) = rest.split_once('=')?;
+            identifier(name.trim()).ok()?;
+            rhs.trim_start()
+        }
+        "if" => {
+            let (_, tail) = word(header);
+            if matches!(word(tail).0, "==" | "!=") {
+                return None;
+            }
+            return Some((header, false));
+        }
+        "for" => {
+            let (name, tail) = word(header);
+            identifier(name).ok()?;
+            let (keyword, expr) = word(tail);
+            if keyword != "in" || !expr.starts_with('(') {
+                return None;
+            }
+            expr
+        }
+        "fn" => return None,
+        _ => return Some((line, false)),
+    };
+    let (head, args) = word(expr);
+    match head {
+        "spawn" => return Some((args, true)),
+        "await" | "cancel" => return None,
+        _ if is_atom(expr, head, args) => return None,
+        _ => (),
+    }
+    let command = if let Some(inner) = expr.strip_prefix('(') {
+        command_expr(inner).map_or(inner, |(command, _)| command)
+    } else {
+        expr
+    };
+    Some((command, true))
+}
+
 type Block = Vec<(usize, Statement)>;
 
 struct Function {
@@ -404,13 +459,7 @@ impl Language {
             }
             _ => (),
         }
-        if expr.starts_with(['\'', '"', '$'])
-            || expr.parse::<i64>().is_ok()
-            || (args.is_empty()
-                && head
-                    .split_once('.')
-                    .is_some_and(|(name, _)| identifier(name).is_ok()))
-        {
+        if is_atom(expr, head, args) {
             return self.vars.atom(expr);
         }
         let (line, suffix) = if let Some(expr) = expr.strip_prefix('(') {
