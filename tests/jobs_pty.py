@@ -44,15 +44,20 @@ def session(home, check, parent=False):
         data, _, pending = pending.partition(token)
         return data
 
-    def command(line, prompt=True):
+    def command(line, prompt=True, *, include_interleaved=False):
         os.write(fd, line.encode() + b'\r')
         # Hints may wrap across rows. Wait for the editor to leave paste mode,
         # not the first newline or a prompt embedded in a partial repaint.
+        before = b''
         if not parent:
-            until(b'\x1b[?2004l')
-        until(b'\r\n')
+            before = until(b'\x1b[?2004l')
+        before += until(b'\r\n')
         if prompt:
             output = until(b'%> ')
+            if include_interleaved:
+                # A background writer can print after the previous prompt,
+                # including while this line is being edited. Keep those bytes.
+                output = before + output
             if parent:
                 # Bash 5 emits these even for a new, isolated interactive shell.
                 output = output.replace(b'\x1b[?2004l\r', b'').replace(b'\x1b[?2004h', b'')
@@ -130,8 +135,11 @@ def interrupt_wait(fd, command, until):
         assert '💀' in until(b'%> ').decode()
         assert 'session-intact' in command('echo $saved')
         assert f'[{number}] Running {child}' in command('jobs')
-        output = command('printf released > fifo') + command(f'wait {number}')
-        assert 'released' in output
+        output = command('printf released > fifo')
+        # The wait line itself contains no output marker. Do not count the
+        # writer's echoed input as evidence of the reader's successful write.
+        output += command(f'wait {number}', include_interleaved=True)
+        assert 'released' in output, (number, output[-500:])
         assert 'fifo' not in command('jobs')
     print('PASS: Ctrl-C interrupts wait only; session, job and subsequent wait survive')
 
