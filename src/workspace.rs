@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod clipboard;
+mod session;
 mod table;
 use std::{
     collections::BTreeMap,
@@ -72,6 +73,13 @@ impl Workspace {
                 .and_then(|data| table::render(data, format, columns()))
                 .map(|text| print!("{text}")),
             ("table", _) => Err("usage: table NAME json|csv".into()),
+            ("session", [verb, path]) if command.session_request && verb == "save" => {
+                self.save(path.as_ref())
+            }
+            ("session", [verb, path]) if command.session_request && verb == "restore" => {
+                self.restore(path.as_ref())
+            }
+            ("session", _) => Err("usage: session save|restore PATH（直接指定）".into()),
             ("pins", []) => {
                 for (key, data) in &self.pins {
                     println!("{key}: {} bytes", data.len());

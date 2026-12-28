@@ -13,6 +13,7 @@ pub struct Command<T = String> {
     pub args: Vec<T>,
     // 展開後の argv だけではファイル名と明示操作を区別できない。
     pub clipboard_request: bool,
+    pub session_request: bool,
     pub redirects: Vec<Redirect<T>>,
 }
 
@@ -56,6 +57,9 @@ impl Pipeline<Word> {
             let clipboard_request = !cmd.program.literal
                 && cmd.program.value == "image"
                 && matches!(&cmd.args[..], [_, flag] if !flag.literal && flag.value=="--clipboard");
+            let session_request = !cmd.program.literal
+                && cmd.program.value == "session"
+                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']))));
             let program = resolve(cmd.program)?;
             if program.is_empty() {
                 return Err("コマンド名が空です".into());
@@ -90,6 +94,7 @@ impl Pipeline<Word> {
             }
             commands.push(Command {
                 clipboard_request,
+                session_request,
                 program,
                 args,
                 redirects,

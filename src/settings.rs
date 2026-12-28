@@ -215,6 +215,7 @@ impl Settings {
 pub fn expand(aliases: &Aliases, cmd: &mut Command) {
     if let Some(words) = aliases.get(&cmd.program) {
         cmd.clipboard_request = false;
+        cmd.session_request = false;
         cmd.program.clone_from(&words[0]);
         cmd.args.splice(0..0, words[1..].iter().cloned());
     }
