@@ -1,22 +1,20 @@
 //! 画像の読み取りは image NAME --clipboard が確定したときだけ。
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
 
 #[cfg(target_os = "macos")]
+mod appkit;
+
+#[cfg(all(test, target_os = "macos"))]
 fn png(board: &NSPasteboard) -> Result<Vec<u8>, String> {
-    // SAFETY: AppKit が提供する不変の型識別子。画像以外の型は要求しない。
-    let data = board
-        .dataForType(unsafe { NSPasteboardTypePNG })
-        .ok_or("image: クリップボードに PNG がありません。PNG ファイルを指定してください")?;
-    if data.length() > super::MAX_BYTES {
-        return Err(super::TOO_LARGE.into());
-    }
-    Ok(data.to_vec())
+    // SAFETY: the private board is retained for the duration of the call.
+    unsafe { appkit::capture(Some(std::ptr::from_ref(board).cast_mut().cast())) }
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn read() -> Result<Vec<u8>, String> {
-    png(&NSPasteboard::generalPasteboard())
+    // SAFETY: no borrowed object; the board is obtained inside the pool.
+    unsafe { appkit::capture(None) }
 }
 
 #[cfg(not(target_os = "macos"))]
