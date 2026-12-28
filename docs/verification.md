@@ -1,0 +1,46 @@
+# 実装と公開先の照合記録
+
+## 公開範囲
+
+Phase 0 の 5 コミット（`382cb61..3cd8eef`）のみ通常 push した。以下はジョブ制御と FIFO の修正後に、取得先・送信先とリモートの実際の ref を再照合した記録。ローカルの追跡ブランチではなく Git と GitHub API の両方で照合した。この記録以降の変更は文書のみで、追加の push は行わない。
+
+```console
+$ date -u +%FT%TZ
+2026-12-28T03:38:34Z
+$ git remote get-url --all origin
+https://github.com/smirror/rush
+$ git remote get-url --push --all origin
+https://github.com/smirror/rush
+$ gh api user --jq .login
+smirror
+$ gh api repos/smirror/rush --jq '[.full_name,.owner.login,.permissions.push]'
+["smirror/rush","smirror",true]
+$ git ls-remote origin refs/heads/main
+3cd8eef02767264e5b66377bbd1dc5413ab46784	refs/heads/main
+$ gh api repos/smirror/rush/git/ref/heads/main --jq .object.sha
+3cd8eef02767264e5b66377bbd1dc5413ab46784
+$ git rev-parse HEAD
+06e09fddef0fc410620f67ca41f3d2bb81ef1d8d
+```
+
+## 回帰検証（macOS、`06e09fd`）
+
+`cargo fmt --all --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo test -q`、`cargo build --bins`、`cargo build --release --bins` はすべて終了コード 0。Rust テストは rush 15、rush-migrate 4、言語 11、移行比較 6、シェル 8 の計 44 件合格。性能測定は[測定記録](performance.md)を参照。
+
+```console
+$ for f in tests/*_pty.py; do python3 -B "$f" || break; done
+PASS: & jobs wait reaping, Ctrl-Z bg fg Ctrl-C and terminal recovery
+PASS: foreground stdin before/after Ctrl-Z and fg, single and three stages
+PASS: FIFO reader &, spawn input/output, wait, cancel and prompt recovery
+PASS: same pipeline, let, function, if/for on PTY and in script
+live PTY: OK
+workspace: xterm-256color OK
+workspace: xterm-kitty OK
+```
+
+[tests/jobs_pty.py](../tests/jobs_pty.py) は読み取りごとに 5 秒の期限を設け、セッション終了時に一時ディレクトリの削除も確認する。
+
+- `6c4d71f`：先頭の子自身が `exec` 前に端末を取得する。端末を読む単独コマンドと 3 段パイプの両方で、前面グループを検査し、1 行目の入力、Ctrl+Z、`jobs` の停止表示、`fg`、2 行目の入力、EOF、シェルへの復帰を確認した。
+- `06e09fd`：リダイレクト先を開く処理を子の専用入口に移した。隔離した FIFO で `cat < fifo > result &` と `let reader = spawn cat < fifo` のプロンプトが返った後に初めて書き手を起動し、結果を検査した。読み手のいない書き込み側の `spawn` と、接続待ち中の `cancel`（137）も確認した。
+
+画像の検証は PTY 上でのデータと表示命令の確認であり、実端末エミュレーターでの描画の確認ではない。
