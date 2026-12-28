@@ -47,7 +47,7 @@ $ git rev-parse HEAD
 ee84c0566ec9779641c373b793c5df38957bdb09
 ```
 
-## 回帰検証（macOS、`ee84c05`）
+## 回帰検証（macOS、`de10e05`）
 
 `cargo fmt --all --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo test -q`、`cargo build --bins`、`cargo build --release --bins` はすべて終了コード 0。Rust テストは rush 15、rush-migrate 4、言語 11、移行比較 6、シェル 8 の計 44 件合格。性能測定は[測定記録](performance.md)を参照。
 
@@ -59,6 +59,7 @@ PASS: FIFO reader &, spawn input/output, wait, cancel and prompt recovery
 PASS: Ctrl-C interrupts wait only; session, job and subsequent wait survive
 PASS: foreground script reads stdin; background and null-stdin preserve Bash tty
 PASS: nested rush under rush/Bash, stop blocks next statement, fg, interrupt and reap
+PASS: Ctrl-C cancels the current function and loop, not the REPL or ordinary exit(130)
 PASS: same pipeline, let, function, if/for on PTY and in script
 live PTY: OK
 workspace: xterm-256color OK
@@ -74,5 +75,7 @@ workspace: xterm-kitty OK
 - `eeb1083`（`parent_ownership`）：ジョブ制御が有効な対話型 `/bin/bash` からスクリプトを起動した。前面では子が端末を読み、その後は親が入力できた。バックグラウンドでは標準入力が端末の場合と `/dev/null` の場合を試し、子の実行中も前面のプロセスグループが親のままであること、親の入力・子の待機と終了が正常なことを確認した。
 
 - `ee84c05`（`nested_scripts`）：修正前は `rush slow.rush &` → `fg %1` の後も子が前面にならず、5 秒の期限を超えた。修正後は親が rush / Bash、前面起動 / 背景から `fg`、単独 / 多段 / `let` / `pin` を組み合わせた 7 例が合格。6 例では Ctrl+Z 後に `jobs` と `ps` でスクリプトと子の停止を確認し、再開した子の終了前まで次の文がファイルを作らないことを検査した。残る 1 例は `fg` 直後に Ctrl+C。正常終了時だけ次の文が動き、割り込み時は Bash で終了コード 130 を観測した。全例で子の PID 消失、ジョブ一覧からの削除、親の端末入力復帰を確認した。
+
+- `de10e05`（[language_pty.py](../tests/language_pty.py) の `interruptions`）：修正前は関数内で Ctrl+C を送っても後続コマンドが実行され、成功プロンプトに戻った。修正後は一時ディレクトリ内のファイルと起動記録で、関数の後続文、反復の次の回、`||` / `&&` の右辺が実行されないことを確認。パイプの最終段が成功しても途中の SIGINT を検出し、中断した `let` は既存値を保持する。プロンプトで次の命令が動き、シグナルではない `exit(130)` の後は関数が続行した。
 
 画像の検証は PTY 上でのデータと表示命令の確認であり、実端末エミュレーターでの描画の確認ではない。
