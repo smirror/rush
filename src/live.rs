@@ -428,15 +428,7 @@ impl Stage {
                 });
                 let scope = if recursive { "再帰" } else { "" };
                 let (action, targets) = match (command, args.split_first()) {
-                    ("rm", _) => (
-                        if self.flag('i') {
-                            "削除（確認指定）"
-                        } else {
-                            "削除"
-                        }
-                        .to_owned(),
-                        args,
-                    ),
+                    ("rm", _) => (self.removal().to_owned(), args),
                     (_, Some((mode, paths))) => (permissions(mode), paths),
                     (_, None) => ("権限（8進数）".to_owned(), args),
                 };
@@ -503,11 +495,48 @@ mod tests {
         assert!(preview("chmod 888 f").contains("8進数"));
         let rm = preview(r#"rm -rf -- -d 'a | b' c\>d >log"#);
         assert!(
-            rm.contains(r#"再帰削除 対象: ["-d", "a | b", "c>d"]"#),
+            rm.contains(r#"再帰削除（確認なし指定） 対象: ["-d", "a | b", "c>d"]"#),
             "{rm}"
         );
         assert!(rm.contains(r#"> "log"（上書き）"#));
         assert!(!preview("rm 'a\x1b[2J\n'").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn rm_confirmation_follows_expanded_option_order() {
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        let mut live = Live::default();
+        live.aliases
+            .insert("safe".into(), vec!["rm".into(), "-i".into()]);
+        live.aliases
+            .insert("force".into(), vec!["rm".into(), "-rf".into()]);
+        for (line, action) in [
+            ("rm -i -rf target", "再帰削除（確認なし指定）"),
+            ("rm -rf -i target", "再帰削除（確認指定）"),
+            ("rm -rif target", "再帰削除（確認なし指定）"),
+            ("rm -Rfi target", "再帰削除（確認指定）"),
+            ("safe -rf target", "再帰削除（確認なし指定）"),
+            ("force -i target", "再帰削除（確認指定）"),
+            ("safe -i target", "削除（確認指定）"),
+            ("safe --force target", "削除（確認なし指定）"),
+            ("force --interactive=always target", "再帰削除（確認指定）"),
+            ("safe --interactive=never target", "削除（確認なし指定）"),
+            ("rm -i --unknown target", "削除（確認動作は不明）"),
+            ("safe -I target", "削除（確認動作は不明）"),
+            ("safe $opts target", "削除（確認動作は不明）"),
+            ("safe target -rf", "削除（確認動作は不明）"),
+            ("safe -- -rf", "削除（確認指定）"),
+            ("rm -rf -- -i", "再帰削除（確認なし指定）"),
+        ] {
+            let hint = live.hint(line, line.len(), &ctx).unwrap();
+            let text = hint.display();
+            assert!(text.contains(&format!("{action} 対象:")), "{line}: {text}");
+            assert!(
+                !text.contains("（確認指定）") || action.contains("（確認指定）"),
+                "{line}: {text}"
+            );
+        }
     }
 
     #[test]

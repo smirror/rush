@@ -15,7 +15,7 @@ def timeout(*_):
 
 def check(binary, home):
     # 実際の通信や削除を試さず、PATH からの起動だけでも検出する。
-    (home / '.rushrc').write_text("alias la='ls -la'\nalias remove='rm -rf'\n")
+    (home / '.rushrc').write_text("alias la='ls -la'\nalias remove='rm -rf'\nalias rm='rm -i'\n")
     for name in ("chmod", "rm", "curl", "read", "mystery", "cat", "ls", "grep", "gzip"):
         probe = home / name
         probe.write_text("#!/bin/sh\n: > ran\n")
@@ -50,14 +50,19 @@ def check(binary, home):
         expect("%> ")
         for keys, hint in [
             ("ch\t 75\t victim", '755 → rwxr-xr-x 対象: ["victim"]'),
-            ("rm -rf victim >victim", '再帰削除 対象: ["victim"] > "victim"（上書き）'),
+            ("rm -rf victim >victim", 'rm → "rm": 再帰削除（確認なし指定） 対象: ["victim"] > "victim"（上書き）'),
+            ("rm -i -rf victim", '再帰削除（確認なし指定） 対象: ["victim"]'),
+            ("rm -rf -i victim", '再帰削除（確認指定） 対象: ["victim"]'),
+            ("rm --unknown victim", '削除（確認動作は不明） 対象: ["victim"]'),
+            ("rm -- -rf", '削除（確認指定） 対象: ["-rf"]'),
             ("curl x|read|mystery >>out", '作用不明 >> "out"（追記）'),
             ("cat <fifo |", "右側にコマンドが必要です"),
-            ("rm new", '削除 対象: ["new"]'),
+            ("rm new", '削除（確認指定） 対象: ["new"]'),
             ("ls", '一覧表示（現在のディレクトリ）'),
             ("ls -la", '隠しファイルを含む・詳細'),
             ("la", 'la → "ls": 一覧表示・隠しファイルを含む・詳細'),
-            ("remove victim", '再帰削除 対象: ["victim"]'),
+            ("remove victim", '再帰削除（確認なし指定） 対象: ["victim"]'),
+            ("remove -i victim | grep x", '再帰削除（確認指定） 対象: ["victim"] | 一致行を抽出'),
             ("ls | grep -in xyz", '[テキスト] 一致行を抽出・大小文字無視・行番号'),
             ("gzip -c fifo | grep x", '[型注意: gzip → テキスト]'),
             ("curl -o victim", '通信・ファイル書き込み'),

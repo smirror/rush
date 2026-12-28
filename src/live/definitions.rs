@@ -25,6 +25,41 @@ impl Stage {
             .iter()
             .any(|f| !f.starts_with("--") && f.contains(c))
     }
+    // rm の -i/-f は集合ではなく、別名の先頭引数を含め左から順に上書きする。
+    pub(super) fn removal(&self) -> &'static str {
+        const ASK: &str = "削除（確認指定）";
+        const FORCE: &str = "削除（確認なし指定）";
+        const UNKNOWN: &str = "削除（確認動作は不明）";
+        let (flags, targets) = self.operands();
+        let mut action = "削除";
+        for flag in flags {
+            match flag.as_str() {
+                "--" => return action,
+                "--force" | "--interactive=never" => action = FORCE,
+                "--interactive" | "--interactive=always" => action = ASK,
+                "--recursive" | "--verbose" | "--dir" => (),
+                _ if flag.starts_with("--") => return UNKNOWN,
+                _ => {
+                    for opt in flag[1..].chars() {
+                        match opt {
+                            'i' => action = ASK,
+                            'f' => action = FORCE,
+                            'r' | 'R' | 'v' | 'd' => (),
+                            _ => return UNKNOWN,
+                        }
+                    }
+                }
+            }
+        }
+        // 展開結果やオペランド後のオプションは OS によって解釈が変わる。
+        if targets.iter().any(|s| {
+            s.starts_with(['$', '@']) || s.contains(['*', '?']) || (s.starts_with('-') && s != "-")
+        }) {
+            return UNKNOWN;
+        }
+        action
+    }
+
     pub(super) fn output(&self) -> Stream {
         if !self.redirects.is_empty() {
             return Stream::Unknown;
