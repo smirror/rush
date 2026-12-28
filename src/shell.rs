@@ -3,7 +3,7 @@ use crate::{
     language::{Host, Language, Output, Variables},
     live::Live,
     parser::{self, Command, Gate, Pipeline},
-    runtime::{self, Capture, Job, State},
+    runtime::{self, Capture, Job, Mode, State},
     workspace::Workspace,
 };
 use nix::{
@@ -109,12 +109,11 @@ impl Shell {
         // SAFETY: この時点では単一スレッド。SIGINT ハンドラは atomic 操作のみ。
         // 捕捉した SIGINT は exec で既定に戻り、前面のコマンドには通常通り届く。
         unsafe {
-            if self.controls_tty {
+            if self.interactive && self.controls_tty {
                 signal(Signal::SIGTTOU, SigHandler::SigIgn)?;
             }
-            if self.interactive {
-                signal(Signal::SIGINT, SigHandler::Handler(interrupt))?;
-            }
+            // スクリプトも同じグループで SIGINT を受ける。子を回収してから終了する。
+            signal(Signal::SIGINT, SigHandler::Handler(interrupt))?;
         }
         let mut language = Language::default();
         if let Some(source) = script {
@@ -122,12 +121,29 @@ impl Shell {
         } else {
             self.repl(&mut language)?;
         }
+        if self.script_interrupted() {
+            return Ok(128 + Signal::SIGINT as i32);
+        }
         Ok(self.exit.unwrap_or(self.status))
+    }
+
+    fn script_interrupted(&self) -> bool {
+        !self.interactive && INTERRUPTED.load(Ordering::Relaxed)
+    }
+
+    fn mode(&self, background: bool) -> Mode {
+        if background {
+            Mode::Background
+        } else if self.interactive {
+            Mode::Foreground
+        } else {
+            Mode::Script
+        }
     }
 
     // 起動時と引き渡し直前の両方で所有権を確認。親の PGID は保存も復元もしない。
     fn terminal(&self, foreground: bool) -> Terminal {
-        Terminal(if foreground && self.controls_tty {
+        Terminal(if foreground && self.interactive && self.controls_tty {
             Terminal::owner()
         } else {
             None
@@ -157,14 +173,16 @@ impl Shell {
         }
         let mut source = String::new();
         let mut depth: usize = 0;
-        while self.exit.is_none() {
+        while !self.exiting() {
             let prompt = match (interactive, self.status) {
                 (false, _) => "",
                 _ if depth > 0 => "... ",
                 (true, 0) => "rush 🙂 %> ",
                 (true, _) => "rush 💀 %> ",
             };
-            INTERRUPTED.store(false, Ordering::Relaxed);
+            if interactive {
+                INTERRUPTED.store(false, Ordering::Relaxed);
+            }
             let line = match rl.readline(prompt) {
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => line,
@@ -211,7 +229,7 @@ impl Shell {
 
     fn execute(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
         for plan in parser::parse(line).map_err(|e| e.to_string())? {
-            if self.exit.is_some() {
+            if self.exiting() {
                 break;
             }
             if (plan.gate == Gate::Failure && self.status == 0)
@@ -240,7 +258,8 @@ impl Shell {
             let name = first.args.remove(0);
             self.workspace.validate_name(&name)?;
             first.program = first.args.remove(0);
-            let capture = Capture::spawn(&plan.commands, line).map_err(|e| e.to_string())?;
+            let capture = Capture::spawn(&plan.commands, line, self.mode(false))
+                .map_err(|e| e.to_string())?;
             let output = self.collect(capture, false)?;
             io::stderr()
                 .write_all(&output.stderr)
@@ -274,9 +293,13 @@ impl Shell {
             return self.builtin(&plan.commands[0]);
         }
         let tty = self.terminal(!plan.background);
-        let job = match runtime::launch(&plan.commands, line, plan.background, None, |cmd| {
-            tty.prepare(cmd)
-        }) {
+        let job = match runtime::launch(
+            &plan.commands,
+            line,
+            self.mode(plan.background),
+            None,
+            |cmd| tty.prepare(cmd),
+        ) {
             Ok(job) => job,
             Err(e) => {
                 eprintln!("rush: {e}");
@@ -347,10 +370,14 @@ impl Shell {
                 if action == "bg" {
                     return Ok(0);
                 }
-                let state = if action == "wait" && self.interactive {
-                    let Some(state) =
-                        job.wait_interruptible(|| INTERRUPTED.swap(false, Ordering::Relaxed))
-                    else {
+                let state = if action == "wait" || !self.interactive {
+                    let Some(state) = job.wait_interruptible(|| {
+                        if self.interactive {
+                            INTERRUPTED.swap(false, Ordering::Relaxed)
+                        } else {
+                            self.script_interrupted()
+                        }
+                    }) else {
                         return Ok(128 + Signal::SIGINT as i32);
                     };
                     state
@@ -403,6 +430,18 @@ impl Shell {
     }
 
     fn collect(&self, capture: Capture, cancel: bool) -> Result<runtime::Output, String> {
+        // 明示的な spawn は別グループなので、スクリプトの await 中に
+        // SIGINT が来た場合はそのジョブも中断・回収する。
+        if !self.interactive
+            && !cancel
+            && capture.job.pgid != getpgrp()
+            && capture
+                .job
+                .wait_interruptible(|| self.script_interrupted())
+                .is_none()
+        {
+            return capture.finish(true);
+        }
         let tty = self.terminal(!cancel);
         if !cancel && capture.job.state() == State::Running {
             tty.give(capture.job.pgid);
@@ -415,12 +454,7 @@ impl Host for Shell {
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
         self.execute(line, vars)
     }
-    fn capture(
-        &mut self,
-        line: &str,
-        vars: &Variables,
-        _background: bool,
-    ) -> Result<usize, String> {
+    fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String> {
         let pipelines = parser::parse(line).map_err(|e| e.to_string())?;
         let Ok([plan]) = <[_; 1]>::try_from(pipelines) else {
             return Err("式には単一のパイプラインが必要です".into());
@@ -429,7 +463,8 @@ impl Host for Shell {
             return Err("式では & の代わりに spawn を使ってください".into());
         }
         let (plan, inputs) = self.resolve(plan, vars)?;
-        let capture = Capture::spawn(&plan.commands, line).map_err(|e| e.to_string())?;
+        let capture = Capture::spawn(&plan.commands, line, self.mode(background))
+            .map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
         self.captures.insert(id, (capture, inputs));
@@ -449,7 +484,7 @@ impl Host for Shell {
         })
     }
     fn exiting(&self) -> bool {
-        self.exit.is_some()
+        self.exit.is_some() || self.script_interrupted()
     }
     fn set_status(&mut self, status: i32) {
         self.status = status;

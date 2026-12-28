@@ -7,6 +7,7 @@ import re
 import select
 import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import termios
@@ -151,6 +152,95 @@ def parent_ownership(fd, command, until):
     print('PASS: foreground script reads stdin; background and null-stdin preserve Bash tty')
 
 
+def script_jobs(home, parent, background, pipeline, finish, suspend=True):
+    # Each outer shell has its own job table, so the script is always job 1.
+    marker = Path(home) / 'advanced'
+    marker.unlink(missing_ok=True)
+    (Path(home) / 'slow.rush').write_text(
+        f"{pipeline.format(python=sys.executable)}\nprintf advanced > advanced\n"
+    )
+
+    def check(fd, command, until):
+        line = f"'{RUSH}' slow.rush"
+        command(line + (' &' if background else ''), False)
+        if background:
+            until(b'%> ')
+        until(b'worker-pid:')
+        worker = int(until(b'\r\n'))
+        try:
+            # A running job resumed with fg need not receive SIGCONT from Bash.
+            # The worker reports tty ownership independently of its standard input.
+            if background:
+                command('fg %1', False)
+            until(b'worker-foreground\r\n')
+            if suspend:
+                os.write(fd, b'\x1a')
+                until(b'%> ')
+                assert 'Stopped' in command('jobs')
+                state = subprocess.check_output(['ps', '-o', 'stat=', '-p', str(worker)], text=True)
+                assert 'T' in state, state
+                assert not marker.exists(), 'next statement ran during suspension'
+                command('fg %1', False)
+                until(b'worker-resumed\r\n')
+                assert not marker.exists(), 'script advanced before the resumed worker finished'
+            if finish:
+                os.kill(worker, signal.SIGUSR1)
+            else:
+                os.write(fd, b'\x03')
+            prompt = until(b'%> ')
+            if parent:
+                assert command('echo $?').splitlines()[0] == ('0' if finish else '130')
+            else:
+                assert ('🙂' if finish else '💀') in prompt.decode()
+            assert 'slow.rush' not in command('jobs')
+            assert marker.exists() == finish, 'unexpected script continuation'
+            assert 'input-restored' in command('echo input-restored')
+            try:
+                os.kill(worker, 0)
+            except ProcessLookupError:
+                worker = None
+            else:
+                raise AssertionError('script left worker alive or unreaped')
+        finally:
+            if worker is not None:
+                try:
+                    os.kill(worker, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    session(home, check, parent=parent)
+
+
+def nested_scripts(home):
+    (Path(home) / 'slow.py').write_text('''import os, signal, time
+signal.alarm(10)
+tty = os.open('/dev/tty', os.O_RDWR)
+def notice(msg):
+    os.write(tty, (msg + '\\n').encode())
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGUSR1, lambda *_: os._exit(0))
+notice(f'worker-pid:{os.getpid()}')
+while os.tcgetpgrp(tty) != os.getpgrp():
+    time.sleep(0.005)
+signal.signal(signal.SIGCONT, lambda *_: notice('worker-resumed'))
+notice('worker-foreground')
+while True:
+    signal.pause()
+''')
+    single = "env '{python}' -u slow.py"
+    for parent, background, pipeline, finish in [
+        (False, True, single, False),
+        (False, False, single + ' | cat | cat', True),
+        (True, True, single + ' | cat', False),
+        (True, False, 'let result = ' + single, False),
+        (False, False, single, False),
+        (False, True, 'pin nested ' + single, True),
+    ]:
+        script_jobs(home, parent, background, pipeline, finish)
+    script_jobs(home, False, True, single, finish=False, suspend=False)
+    print('PASS: nested rush under rush/Bash, stop blocks next statement, fg, interrupt and reap')
+
+
 def fifos(fd, command, until):
     # No writer exists until after the prompt returns. Each read has a deadline.
     assert '[1]' in command('cat < fifo > result &')
@@ -227,4 +317,5 @@ if __name__ == '__main__':
             "    assert os.tcgetpgrp(2) == owner\n"
         )
         session(home, parent_ownership, parent=True)
+        nested_scripts(home)
     assert not Path(home).exists()

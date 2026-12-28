@@ -2,10 +2,10 @@
 use crate::parser::{Command, Redirect};
 use nix::{
     sys::{
-        signal::{killpg, Signal},
+        signal::{kill, killpg, Signal},
         wait::{waitpid, WaitPidFlag, WaitStatus},
     },
-    unistd::Pid,
+    unistd::{getpgrp, Pid},
 };
 use std::{
     collections::HashSet,
@@ -45,8 +45,18 @@ impl Progress {
 
 type Monitor = Arc<(Mutex<Progress>, Condvar)>;
 
+/// スクリプトの同期実行は呼び出し元のジョブの一部。独立して停止・
+/// 再開・中断できるのは対話ジョブと明示的な非同期ジョブだけ。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Script,
+    Foreground,
+    Background,
+}
+
 pub struct Job {
     pub pgid: Pid,
+    mode: Mode,
     pub label: String,
     progress: Monitor,
 }
@@ -86,6 +96,9 @@ impl Job {
         if state.active.is_empty() {
             return Ok(());
         }
+        if self.mode == Mode::Script {
+            return Err("共有プロセスグループには送信できません".into());
+        }
         killpg(self.pgid, sig).map_err(|e| e.to_string())?;
         if matches!(sig, Signal::SIGCONT | Signal::SIGKILL) {
             state.stopped.clear();
@@ -95,8 +108,14 @@ impl Job {
 }
 
 /// ジョブごとに回収する。プロンプトの入力待ち中も終了した子を残さない。
-fn reap(pgid: Pid, last: Pid, progress: Monitor) {
-    let flags = WaitPidFlag::WUNTRACED | WaitPidFlag::WCONTINUED;
+fn reap(pgid: Pid, last: Pid, progress: Monitor, mode: Mode) {
+    // 共有グループの停止は外側のシェルが扱う。再開直後に古い停止通知で
+    // 待機を抜けると、子の終了前に次の文を実行してしまう。
+    let flags = if mode == Mode::Script {
+        WaitPidFlag::empty()
+    } else {
+        WaitPidFlag::WUNTRACED | WaitPidFlag::WCONTINUED
+    };
     loop {
         let event = waitpid(Pid::from_raw(-pgid.as_raw()), Some(flags));
         let (lock, ready) = &*progress;
@@ -225,15 +244,17 @@ fn stage(
     group: Option<Pid>,
     input: Option<PipeReader>,
     last: bool,
-    background: bool,
+    mode: Mode,
     capture: Option<&(PipeWriter, PipeWriter)>,
     prepare: &impl Fn(&mut Process) -> io::Result<()>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
     let mut p = process(cmd)?;
-    p.process_group(group.map_or(0, Pid::as_raw));
+    if mode != Mode::Script {
+        p.process_group(group.map_or(0, Pid::as_raw));
+    }
     if let Some(reader) = input {
         p.stdin(reader);
-    } else if background {
+    } else if mode == Mode::Background || capture.is_some() {
         p.stdin(Stdio::null());
     }
     if let Some((_, err)) = capture {
@@ -249,7 +270,7 @@ fn stage(
         p.stdout(w);
         Some(r)
     };
-    if group.is_none() {
+    if group.is_none() && mode == Mode::Foreground {
         prepare(&mut p)?;
     }
     // Child は下の waitpid で回収するため、ここでは待たない。
@@ -260,7 +281,7 @@ fn stage(
 pub fn launch(
     commands: &[Command],
     label: &str,
-    background: bool,
+    mode: Mode,
     capture: Option<&(PipeWriter, PipeWriter)>,
     prepare: impl Fn(&mut Process) -> io::Result<()>,
 ) -> io::Result<Job> {
@@ -272,7 +293,7 @@ pub fn launch(
             children.first().copied(),
             input,
             index + 1 == commands.len(),
-            background,
+            mode,
             capture,
             &prepare,
         );
@@ -283,7 +304,14 @@ pub fn launch(
             }
             Err(e) => {
                 if let Some(first) = children.first() {
-                    let _ = killpg(*first, Signal::SIGKILL);
+                    if mode == Mode::Script {
+                        // 親や同じジョブの他のコマンドには送らない。
+                        for &pid in &children {
+                            let _ = kill(pid, Signal::SIGKILL);
+                        }
+                    } else {
+                        let _ = killpg(*first, Signal::SIGKILL);
+                    }
                     for pid in children {
                         while waitpid(pid, None) == Err(nix::Error::EINTR) {}
                     }
@@ -292,7 +320,11 @@ pub fn launch(
             }
         }
     }
-    let pgid = children[0];
+    let pgid = if mode == Mode::Script {
+        getpgrp()
+    } else {
+        children[0]
+    };
     let last = *children.last().unwrap();
     let progress = Arc::new((
         Mutex::new(Progress {
@@ -304,9 +336,10 @@ pub fn launch(
         Condvar::new(),
     ));
     let monitor = progress.clone();
-    thread::spawn(move || reap(pgid, last, monitor));
+    thread::spawn(move || reap(pgid, last, monitor, mode));
     Ok(Job {
         pgid,
+        mode,
         label: label.to_owned(),
         progress,
     })
@@ -342,13 +375,13 @@ pub struct Output {
 }
 
 impl Capture {
-    pub fn spawn(commands: &[Command], label: &str) -> io::Result<Self> {
+    pub fn spawn(commands: &[Command], label: &str, mode: Mode) -> io::Result<Self> {
         let start = Instant::now();
         let (out, stdout) = io::pipe()?;
         let (err, stderr) = io::pipe()?;
         let out = collect(out);
         let err = collect(err);
-        let job = launch(commands, label, true, Some(&(stdout, stderr)), |_| Ok(()))?;
+        let job = launch(commands, label, mode, Some(&(stdout, stderr)), |_| Ok(()))?;
         Ok(Self {
             job,
             start,
