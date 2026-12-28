@@ -4,6 +4,7 @@ use crate::{
     live::Live,
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Capture, Job, State},
+    workspace::Workspace,
 };
 use nix::{
     sys::signal::{signal, SigHandler, Signal},
@@ -12,8 +13,9 @@ use nix::{
 use rustyline::{error::ReadlineError, history::DefaultHistory, Editor};
 use std::{
     collections::BTreeMap,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
+    sync::Arc,
 };
 
 /// 実行エラー時にも端末をシェルへ戻す。
@@ -35,12 +37,16 @@ impl Drop for Terminal {
     }
 }
 
+// @file: の一時ファイルは、停止・非同期実行中もジョブの回収まで保持する。
+type Inputs = Arc<Vec<tempfile::TempPath>>;
+
 pub struct Shell {
     history: Option<PathBuf>,
     terminal: Option<Pid>,
-    jobs: BTreeMap<usize, Job>,
+    jobs: BTreeMap<usize, (Job, Inputs)>,
     next_id: usize,
-    captures: BTreeMap<usize, Capture>,
+    captures: BTreeMap<usize, (Capture, Inputs)>,
+    workspace: Workspace,
     status: i32,
     exit: Option<i32>,
 }
@@ -53,6 +59,7 @@ impl Shell {
             jobs: BTreeMap::new(),
             next_id: 1,
             captures: BTreeMap::new(),
+            workspace: Workspace::default(),
             status: 0,
             exit: None,
         }
@@ -146,7 +153,7 @@ impl Shell {
         Ok(())
     }
 
-    fn execute(&mut self, line: &str, plans: Vec<Pipeline>) {
+    fn execute(&mut self, line: &str, plans: Vec<Pipeline>, inputs: Inputs) {
         for plan in plans {
             if self.exit.is_some() {
                 break;
@@ -156,7 +163,7 @@ impl Shell {
             {
                 continue;
             }
-            self.status = match self.pipeline(line, &plan) {
+            self.status = match self.pipeline(line, plan, &inputs) {
                 Ok(status) => status,
                 Err(e) => {
                     eprintln!("rush: {e}");
@@ -166,11 +173,40 @@ impl Shell {
         }
     }
 
-    fn pipeline(&mut self, line: &str, plan: &Pipeline) -> Result<i32, String> {
+    fn pipeline(&mut self, line: &str, mut plan: Pipeline, inputs: &Inputs) -> Result<i32, String> {
+        let first = &mut plan.commands[0];
+        if first.program == "pin" {
+            if first.args.len() < 2 || plan.background {
+                return Err("usage: pin NAME COMMAND ...".into());
+            }
+            let name = first.args.remove(0);
+            self.workspace.validate_name(&name)?;
+            first.program = first.args.remove(0);
+            let capture = Capture::spawn(&plan.commands, line).map_err(|e| e.to_string())?;
+            let output = self.collect(capture, false)?;
+            io::stderr()
+                .write_all(&output.stderr)
+                .map_err(|e| e.to_string())?;
+            if output.status == 0 {
+                self.workspace.pin(&name, output.stdout)?;
+            }
+            return Ok(output.status);
+        }
         if plan.commands.iter().any(|c| {
             matches!(
                 c.program.as_str(),
-                "exit" | "cd" | "jobs" | "fg" | "bg" | "wait"
+                "exit"
+                    | "cd"
+                    | "jobs"
+                    | "fg"
+                    | "bg"
+                    | "wait"
+                    | "image"
+                    | "compare"
+                    | "unpin"
+                    | "recall"
+                    | "pins"
+                    | "pin"
             )
         }) {
             if plan.commands.len() != 1 || plan.background || !plan.commands[0].redirects.is_empty()
@@ -201,7 +237,7 @@ impl Shell {
         let id = self.next_id;
         self.next_id += 1;
         eprintln!("[{id}] {} {}", job.pgid, job.label);
-        self.jobs.insert(id, job);
+        self.jobs.insert(id, (job, inputs.clone()));
         Ok(if plan.background {
             0
         } else {
@@ -210,6 +246,9 @@ impl Shell {
     }
 
     fn builtin(&mut self, c: &Command) -> Result<i32, String> {
+        if let Some(result) = self.workspace.run(&c.program, &c.args) {
+            return result.map(|_| 0);
+        }
         let arg = c.args.first();
         match c.program.as_str() {
             "cd" => {
@@ -230,7 +269,7 @@ impl Shell {
                 return Ok(code);
             }
             "jobs" => {
-                for (id, job) in &self.jobs {
+                for (id, (job, _)) in &self.jobs {
                     println!("[{id}] {:?} {} {}", job.state(), job.pgid, job.label);
                 }
             }
@@ -238,7 +277,7 @@ impl Shell {
                 let id = arg
                     .and_then(|s| s.trim_start_matches('%').parse::<usize>().ok())
                     .ok_or_else(|| format!("usage: {action} ID"))?;
-                let job = self
+                let (job, _) = self
                     .jobs
                     .get(&id)
                     .ok_or_else(|| format!("{action}: unknown job {id}"))?;
@@ -259,19 +298,52 @@ impl Shell {
         }
         Ok(0)
     }
-}
 
-fn plans(line: &str, vars: &Variables) -> Result<Vec<Pipeline>, String> {
-    parser::parse(line, |word| match word.strip_prefix('$') {
-        Some(name) => vars.expand(name),
-        None => Ok(word.to_owned()),
-    })
-    .map_err(|e| e.to_string())
+    fn plans(&self, line: &str, vars: &Variables) -> Result<(Vec<Pipeline>, Inputs), String> {
+        let mut inputs = Vec::new();
+        let plans = parser::parse(line, |word| {
+            if let Some(name) = word.strip_prefix('$') {
+                return vars.expand(name);
+            }
+            let Some(key) = word.strip_prefix('@') else {
+                return Ok(word.to_owned());
+            };
+            let name = key.strip_prefix("file:").unwrap_or(key);
+            let data = self
+                .workspace
+                .get(name)
+                .ok_or_else(|| format!("unknown pin: {name}"))?;
+            if name == key {
+                return String::from_utf8(data.to_vec())
+                    .map_err(|_| "バイナリには @file:NAME を使ってください".to_owned());
+            }
+            let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+            file.write_all(data).map_err(|e| e.to_string())?;
+            let path = file
+                .path()
+                .to_str()
+                .ok_or("一時ファイル名が UTF-8 ではありません")?
+                .to_owned();
+            inputs.push(file.into_temp_path());
+            Ok(path)
+        })
+        .map_err(|e| e.to_string())?;
+        Ok((plans, Arc::new(inputs)))
+    }
+
+    fn collect(&self, capture: Capture, cancel: bool) -> Result<runtime::Output, String> {
+        let tty = Terminal(self.terminal);
+        if !cancel && capture.job.state() == State::Running {
+            tty.give(capture.job.pgid);
+        }
+        capture.finish(cancel)
+    }
 }
 
 impl Host for Shell {
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
-        self.execute(line, plans(line, vars)?);
+        let (plans, inputs) = self.plans(line, vars)?;
+        self.execute(line, plans, inputs);
         Ok(self.status)
     }
     fn capture(
@@ -280,7 +352,7 @@ impl Host for Shell {
         vars: &Variables,
         _background: bool,
     ) -> Result<usize, String> {
-        let pipelines = plans(line, vars)?;
+        let (pipelines, inputs) = self.plans(line, vars)?;
         let [plan] = pipelines.as_slice() else {
             return Err("式には単一のパイプラインが必要です".into());
         };
@@ -290,19 +362,15 @@ impl Host for Shell {
         let capture = Capture::spawn(&plan.commands, line).map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
-        self.captures.insert(id, capture);
+        self.captures.insert(id, (capture, inputs));
         Ok(id)
     }
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String> {
-        let capture = self
+        let (capture, _inputs) = self
             .captures
             .remove(&id)
             .ok_or("このジョブはすでに回収されています")?;
-        let tty = Terminal(self.terminal);
-        if !cancel && capture.job.state() == State::Running {
-            tty.give(capture.job.pgid);
-        }
-        let out = capture.finish(cancel)?;
+        let out = self.collect(capture, cancel)?;
         Ok(Output {
             stdout: out.stdout,
             stderr: out.stderr,
@@ -320,7 +388,7 @@ impl Host for Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
-        for job in self.jobs.values() {
+        for (job, _) in self.jobs.values() {
             if !matches!(job.state(), State::Done(_)) {
                 let _ = job.signal(Signal::SIGHUP);
                 if job.state() == State::Stopped {
@@ -328,7 +396,7 @@ impl Drop for Shell {
                 }
             }
         }
-        for capture in self.captures.values() {
+        for (capture, _) in self.captures.values() {
             let _ = capture.job.signal(Signal::SIGKILL);
         }
     }

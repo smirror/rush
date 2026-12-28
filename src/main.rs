@@ -4,6 +4,7 @@ mod live;
 mod parser;
 mod runtime;
 mod shell;
+mod workspace;
 
 use helper::DynError;
 

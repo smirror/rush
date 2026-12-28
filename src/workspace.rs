@@ -1,0 +1,255 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, IsTerminal, Read},
+};
+
+const MAX_PINS: usize = 16;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INLINE: usize = 256 * 1024;
+const TOO_LARGE: &str = "固定できる結果は 4 MiB までです";
+const NOT_FOUND: &str = "指定した結果は固定されていません";
+const IMAGE_USAGE: &str = "usage: image NAME PATH | image NAME --base64 DATA";
+
+#[derive(Debug, Default)]
+pub struct Workspace {
+    pins: BTreeMap<String, Vec<u8>>,
+}
+
+impl Workspace {
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.pins.get(name).map(Vec::as_slice)
+    }
+
+    fn lookup(&self, name: &str) -> Result<&[u8], String> {
+        self.get(name).ok_or_else(|| NOT_FOUND.into())
+    }
+
+    pub fn validate_name(&self, name: &str) -> Result<(), String> {
+        if !(1..=64).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err("名前は英数字、_、- の 1〜64 文字で指定してください".into());
+        }
+        if self.pins.len() == MAX_PINS && !self.pins.contains_key(name) {
+            return Err(format!(
+                "固定できる結果は {MAX_PINS} 件までです。unpin NAME で解除してください"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn pin(&mut self, name: &str, data: Vec<u8>) -> Result<(), String> {
+        self.validate_name(name)?;
+        if data.len() > MAX_BYTES {
+            return Err(TOO_LARGE.into());
+        }
+        let size = data.len();
+        self.pins.insert(name.into(), data);
+        println!("[pin {name}] {size} bytes");
+        Ok(())
+    }
+
+    pub fn run(&mut self, name: &str, args: &[String]) -> Option<Result<(), String>> {
+        Some(match (name, args) {
+            ("pins", []) => {
+                for (key, data) in &self.pins {
+                    println!("{key}: {} bytes", data.len());
+                }
+                Ok(())
+            }
+            ("pins", _) => Err("usage: pins".into()),
+            ("unpin", [key]) => self
+                .pins
+                .remove(key)
+                .map(|_| ())
+                .ok_or_else(|| NOT_FOUND.into()),
+            ("unpin", _) => Err("usage: unpin NAME".into()),
+            ("recall", [key]) => self.recall(key),
+            ("recall", _) => Err("usage: recall NAME".into()),
+            ("compare", [left, right]) => self.compare(left, right),
+            ("compare", _) => Err("usage: compare LEFT RIGHT".into()),
+            ("image", [key, input @ ..]) => self.image(key, input),
+            ("image", _) => Err(IMAGE_USAGE.into()),
+            _ => return None,
+        })
+    }
+
+    fn recall(&self, key: &str) -> Result<(), String> {
+        let data = self.lookup(key)?;
+        println!("[{key}] {} bytes", data.len());
+        if let Some((width, height)) = png_size(data) {
+            show_png(data, width, height);
+        } else {
+            let mut lines = data.split_inclusive(|&b| b == b'\n');
+            for line in lines.by_ref().take(12) {
+                println!("{}", excerpt(line.strip_suffix(b"\n").unwrap_or(line), 0));
+            }
+            if lines.next().is_some() {
+                println!("…");
+            }
+        }
+        Ok(())
+    }
+
+    fn compare(&self, left: &str, right: &str) -> Result<(), String> {
+        let a = self.lookup(left)?;
+        let b = self.lookup(right)?;
+        let offset = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        if offset == a.len() && offset == b.len() {
+            println!("[{left} = {right}] identical ({} bytes)", a.len());
+        } else {
+            println!("[{left} != {right}] first difference at byte {offset}");
+            println!("- {}", excerpt(a, offset));
+            println!("+ {}", excerpt(b, offset));
+        }
+        Ok(())
+    }
+
+    fn image(&mut self, key: &str, input: &[String]) -> Result<(), String> {
+        let data = match input {
+            [flag, encoded] if flag == "--base64" => {
+                if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+                    return Err(TOO_LARGE.into());
+                }
+                STANDARD
+                    .decode(encoded)
+                    .map_err(|_| "image: Base64 が不正です")?
+            }
+            [path] if path != "--base64" => read_image(path).map_err(|e| format!("image: {e}"))?,
+            _ => return Err(IMAGE_USAGE.into()),
+        };
+        if data.len() > MAX_BYTES {
+            return Err(TOO_LARGE.into());
+        }
+        let (width, height) = png_size(&data).ok_or("image: PNG の形式が不正です")?;
+        self.pin(key, data)?;
+        show_png(&self.pins[key], width, height);
+        Ok(())
+    }
+}
+
+// 出力を端末の制御列として再生しない。比較では差の手前も最大 40 バイト残す。
+fn excerpt(data: &[u8], offset: usize) -> String {
+    let start = offset.saturating_sub(40);
+    let end = data.len().min(start + 120);
+    let text = match std::str::from_utf8(data) {
+        Ok(s) => s[s.ceil_char_boundary(start)..s.floor_char_boundary(end)]
+            .escape_debug()
+            .to_string(),
+        Err(_) => data[start..end].escape_ascii().to_string(),
+    };
+    let prefix = if start == 0 { "" } else { "…" };
+    let suffix = if end == data.len() { "" } else { "…" };
+    format!("{prefix}{text}{suffix}")
+}
+
+fn read_image(path: &str) -> io::Result<Vec<u8>> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("通常ファイルを指定してください"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+// シグネチャ、IHDR、データと終端のチャンク境界だけを調べる。画素の復号は端末が行う。
+fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    let header = data.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")?;
+    let width = u32::from_be_bytes(header.get(..4)?.try_into().ok()?);
+    let height = u32::from_be_bytes(header.get(4..8)?.try_into().ok()?);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut chunks = header.get(17..)?;
+    let mut has_data = false;
+    loop {
+        let len = u32::from_be_bytes(chunks.get(..4)?.try_into().ok()?) as usize;
+        let kind = chunks.get(4..8)?;
+        chunks = chunks.get(len.checked_add(12)?..)?;
+        match kind {
+            b"IDAT" => has_data |= len > 0,
+            b"IEND" => {
+                return (len == 0 && has_data && chunks.is_empty()).then_some((width, height))
+            }
+            _ => (),
+        }
+    }
+}
+
+fn show_png(data: &[u8], width: u32, height: u32) {
+    println!("PNG {width}x{height}");
+    if !io::stdout().is_terminal()
+        || env::var("TERM").as_deref() != Ok("xterm-kitty")
+        || env::var_os("TMUX").is_some()
+        || env::var_os("STY").is_some()
+        || data.len() > MAX_INLINE
+        || width > 4096
+        || height > 4096
+    {
+        return;
+    }
+    // 端末のセルの高さを幅の約 2 倍とみなし、32 列 × 8 行に収める。
+    let cols = (16 * width / height).clamp(1, 32);
+    let rows = (16 * height / width).clamp(1, 8);
+    let encoded = STANDARD.encode(data);
+    let mut remaining = encoded.as_str();
+    let params = format!("a=T,f=100,c={cols},r={rows},");
+    let mut header = params.as_str();
+    // Kitty graphics protocol: q=2 で応答を抑制し、次の入力に混ざらないようにする。
+    while !remaining.is_empty() {
+        let (chunk, rest) = remaining.split_at(4096.min(remaining.len()));
+        let more = u8::from(!rest.is_empty());
+        print!("\x1b_G{header}q=2,m={more};{chunk}\x1b\\");
+        header = "";
+        remaining = rest;
+    }
+    println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_replacement_keeps_original_bytes() {
+        let mut ws = Workspace::default();
+        assert!(ws.run("cat", &[]).is_none());
+        assert!(ws.pin("bad\x1b", vec![]).is_err());
+        ws.pin("raw", vec![0, 255]).unwrap();
+        assert!(ws.pin("raw", vec![0; MAX_BYTES + 1]).is_err());
+        let truncated = STANDARD.encode(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
+        assert!(ws
+            .run("image", &["raw".into(), "--base64".into(), truncated])
+            .unwrap()
+            .is_err());
+        assert_eq!(ws.get("raw"), Some([0, 255].as_slice()));
+    }
+
+    #[test]
+    fn full_workspace_allows_replacement_and_removal() {
+        let mut ws = Workspace::default();
+        for i in 0..MAX_PINS {
+            ws.pin(&i.to_string(), vec![]).unwrap();
+        }
+        assert!(ws.pin("extra", vec![]).is_err());
+        ws.pin("0", b"updated".to_vec()).unwrap();
+        assert_eq!(ws.get("0"), Some(b"updated".as_slice()));
+        ws.run("unpin", &["0".into()]).unwrap().unwrap();
+        ws.pin("extra", vec![]).unwrap();
+    }
+
+    #[test]
+    fn excerpts_are_safe_even_at_multibyte_boundaries() {
+        let line = format!("a{}\x1b[2J", "猫".repeat(100));
+        assert!(excerpt(line.as_bytes(), 0).ends_with("猫…"));
+        let tail = excerpt(line.as_bytes(), line.len());
+        assert!(tail.starts_with("…猫") && !tail.contains('\x1b'));
+        assert_eq!(excerpt(b"\xff\x1b", 0), r"\xff\x1b");
+    }
+}
