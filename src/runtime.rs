@@ -10,7 +10,7 @@ use nix::{
 use std::{
     collections::HashSet,
     fs::{File, OpenOptions},
-    io::{self, PipeReader},
+    io::{self, PipeReader, PipeWriter, Read},
     os::{
         fd::{AsFd, OwnedFd},
         unix::process::CommandExt,
@@ -18,6 +18,7 @@ use std::{
     process::{Command as Process, Stdio},
     sync::{Arc, Condvar, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,7 @@ struct Progress {
     active: HashSet<Pid>,
     stopped: HashSet<Pid>,
     status: i32,
+    finished: Option<Instant>,
 }
 impl Progress {
     fn state(&self) -> State {
@@ -115,6 +117,7 @@ fn reap(pgid: Pid, last: Pid, progress: Monitor) {
         s.active.remove(&pid);
         ready.notify_all();
         if s.active.is_empty() {
+            s.finished = Some(Instant::now());
             return;
         }
     }
@@ -165,6 +168,7 @@ fn stage(
     input: Option<PipeReader>,
     last: bool,
     background: bool,
+    capture: Option<&(PipeWriter, PipeWriter)>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
     let mut p = Process::new(&cmd.program);
     p.args(&cmd.args)
@@ -174,8 +178,16 @@ fn stage(
     } else if background {
         p.stdin(Stdio::null());
     }
+    if let Some((_, err)) = capture {
+        p.stderr(err.try_clone()?);
+    }
     let (next, output) = if last {
-        (None, None)
+        (
+            None,
+            capture
+                .map(|(out, _)| out.as_fd().try_clone_to_owned())
+                .transpose()?,
+        )
     } else {
         let (r, w) = io::pipe()?;
         (Some(r), Some(w.into()))
@@ -190,6 +202,7 @@ pub fn launch(
     commands: &[Command],
     label: &str,
     background: bool,
+    capture: Option<&(PipeWriter, PipeWriter)>,
     mut started: impl FnMut(Pid),
 ) -> io::Result<Job> {
     let mut children = Vec::new();
@@ -201,6 +214,7 @@ pub fn launch(
             input,
             index + 1 == commands.len(),
             background,
+            capture,
         );
         match result {
             Ok((pid, next)) => {
@@ -228,6 +242,7 @@ pub fn launch(
             active: children.into_iter().collect(),
             stopped: HashSet::new(),
             status: 0,
+            finished: None,
         }),
         Condvar::new(),
     ));
@@ -238,4 +253,81 @@ pub fn launch(
         label: label.to_owned(),
         progress,
     })
+}
+
+// 結果を要求した式だけが、標準出力と標準エラーを並行して読み取る。
+type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
+
+fn collect(reader: PipeReader) -> Reader {
+    thread::spawn(move || {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(io::Error::other("捕捉する出力は各 8 MiB までです"));
+        }
+        Ok(bytes)
+    })
+}
+
+pub struct Capture {
+    pub job: Job,
+    start: Instant,
+    out: Reader,
+    err: Reader,
+}
+
+pub struct Output {
+    pub status: i32,
+    pub duration: Duration,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Capture {
+    pub fn spawn(commands: &[Command], label: &str) -> io::Result<Self> {
+        let start = Instant::now();
+        let (out, stdout) = io::pipe()?;
+        let (err, stderr) = io::pipe()?;
+        let out = collect(out);
+        let err = collect(err);
+        let job = launch(commands, label, true, Some(&(stdout, stderr)), |_| {})?;
+        Ok(Self {
+            job,
+            start,
+            out,
+            err,
+        })
+    }
+
+    pub fn finish(self, cancel: bool) -> Result<Output, String> {
+        if cancel {
+            self.job.signal(Signal::SIGKILL)?;
+        }
+        let State::Done(status) = self.job.wait() else {
+            self.job.signal(Signal::SIGKILL)?;
+            self.job.wait();
+            return Err("捕捉中のジョブが停止したため中断しました".into());
+        };
+        let end = self
+            .job
+            .progress
+            .0
+            .lock()
+            .unwrap()
+            .finished
+            .unwrap_or_else(Instant::now);
+        let read = |reader: Reader| {
+            reader
+                .join()
+                .map_err(|_| "出力の回収に失敗")?
+                .map_err(|e| e.to_string())
+        };
+        Ok(Output {
+            status,
+            duration: end.duration_since(self.start),
+            stdout: read(self.out)?,
+            stderr: read(self.err)?,
+        })
+    }
 }

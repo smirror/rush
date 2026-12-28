@@ -1,8 +1,9 @@
 use crate::{
     helper::DynError,
+    language::{Host, Language, Output, Variables},
     live::Live,
     parser::{self, Command, Gate, Pipeline},
-    runtime::{self, Job, State},
+    runtime::{self, Capture, Job, State},
 };
 use nix::{
     sys::signal::{signal, SigHandler, Signal},
@@ -39,6 +40,7 @@ pub struct Shell {
     terminal: Option<Pid>,
     jobs: BTreeMap<usize, Job>,
     next_id: usize,
+    captures: BTreeMap<usize, Capture>,
     status: i32,
     exit: Option<i32>,
 }
@@ -50,16 +52,34 @@ impl Shell {
             terminal: tcgetpgrp(io::stdin()).ok(),
             jobs: BTreeMap::new(),
             next_id: 1,
+            captures: BTreeMap::new(),
             status: 0,
             exit: None,
         }
     }
 
-    pub fn run(mut self) -> Result<(), DynError> {
+    pub fn run(mut self, script: Option<&str>) -> Result<i32, DynError> {
         // 子から端末を取り戻す際にシェル自身が停止しないようにする。
         unsafe {
             signal(Signal::SIGTTOU, SigHandler::SigIgn)?;
         }
+        let mut language = Language::default();
+        if let Some(source) = script {
+            self.evaluate(&mut language, source);
+        } else {
+            self.repl(&mut language)?;
+        }
+        Ok(self.exit.unwrap_or(self.status))
+    }
+
+    fn evaluate(&mut self, language: &mut Language, source: &str) {
+        self.status = language.eval(source, self).unwrap_or_else(|e| {
+            eprintln!("rush: {e}");
+            2
+        });
+    }
+
+    fn repl(&mut self, language: &mut Language) -> Result<(), DynError> {
         let interactive = io::stdin().is_terminal();
         let history = self.history.take().filter(|_| interactive);
         let mut rl = Editor::<Live, DefaultHistory>::new()?;
@@ -73,28 +93,49 @@ impl Shell {
                 Err(e) => eprintln!("rush: 履歴の読み込みに失敗: {e}"),
             }
         }
+        let mut source = String::new();
+        let mut depth: usize = 0;
         while self.exit.is_none() {
             let prompt = match (interactive, self.status) {
                 (false, _) => "",
+                _ if depth > 0 => "... ",
                 (true, 0) => "rush 🙂 %> ",
                 (true, _) => "rush 💀 %> ",
             };
             let line = match rl.readline(prompt) {
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => line,
-                Err(ReadlineError::Interrupted) => continue,
-                Err(ReadlineError::Eof) => break,
+                Err(ReadlineError::Interrupted) => {
+                    source.clear();
+                    depth = 0;
+                    continue;
+                }
+                Err(ReadlineError::Eof) => {
+                    if depth > 0 {
+                        eprintln!("rush: ブロックを閉じる }} が必要です");
+                        self.status = 2;
+                    }
+                    break;
+                }
                 Err(e) => return Err(e.into()),
             };
             if interactive {
                 rl.add_history_entry(line.as_str())?;
             }
-            match parser::parse(&line, |word| Ok(word.to_owned())) {
-                Ok(plans) => self.execute(&line, plans),
-                Err(e) => {
-                    eprintln!("rush: {e}");
-                    self.status = 2;
+            for part in line.lines().map(str::trim) {
+                if part == "}" {
+                    depth = depth.saturating_sub(1);
+                } else if part.ends_with(" {")
+                    && matches!(part.split_whitespace().next(), Some("if" | "for" | "fn"))
+                {
+                    depth += 1;
                 }
+            }
+            source.push_str(&line);
+            source.push('\n');
+            if depth == 0 {
+                self.evaluate(language, &source);
+                source.clear();
             }
         }
         if let Some(path) = history {
@@ -102,15 +143,7 @@ impl Shell {
                 eprintln!("rush: 履歴の書き込みに失敗: {e}");
             }
         }
-        for job in self.jobs.values() {
-            if !matches!(job.state(), State::Done(_)) {
-                let _ = job.signal(Signal::SIGHUP);
-                if job.state() == State::Stopped {
-                    let _ = job.signal(Signal::SIGCONT);
-                }
-            }
-        }
-        std::process::exit(self.exit.unwrap_or(self.status))
+        Ok(())
     }
 
     fn execute(&mut self, line: &str, plans: Vec<Pipeline>) {
@@ -147,18 +180,19 @@ impl Shell {
             return self.builtin(&plan.commands[0]);
         }
         let tty = Terminal(if plan.background { None } else { self.terminal });
-        let job =
-            match runtime::launch(&plan.commands, line, plan.background, |pgid| tty.give(pgid)) {
-                Ok(job) => job,
-                Err(e) => {
-                    eprintln!("rush: {e}");
-                    return Ok(if e.kind() == io::ErrorKind::NotFound {
-                        127
-                    } else {
-                        1
-                    });
-                }
-            };
+        let job = match runtime::launch(&plan.commands, line, plan.background, None, |pgid| {
+            tty.give(pgid)
+        }) {
+            Ok(job) => job,
+            Err(e) => {
+                eprintln!("rush: {e}");
+                return Ok(if e.kind() == io::ErrorKind::NotFound {
+                    127
+                } else {
+                    1
+                });
+            }
+        };
         if !plan.background {
             if let State::Done(code) = job.wait() {
                 return Ok(code);
@@ -224,5 +258,75 @@ impl Shell {
             }
         }
         Ok(0)
+    }
+}
+
+fn plans(line: &str, vars: &Variables) -> Result<Vec<Pipeline>, String> {
+    parser::parse(line, |word| match word.strip_prefix('$') {
+        Some(name) => vars.expand(name),
+        None => Ok(word.to_owned()),
+    })
+    .map_err(|e| e.to_string())
+}
+
+impl Host for Shell {
+    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+        self.execute(line, plans(line, vars)?);
+        Ok(self.status)
+    }
+    fn capture(
+        &mut self,
+        line: &str,
+        vars: &Variables,
+        _background: bool,
+    ) -> Result<usize, String> {
+        let pipelines = plans(line, vars)?;
+        let [plan] = pipelines.as_slice() else {
+            return Err("式には単一のパイプラインが必要です".into());
+        };
+        if plan.background {
+            return Err("式では & の代わりに spawn を使ってください".into());
+        }
+        let capture = Capture::spawn(&plan.commands, line).map_err(|e| e.to_string())?;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.captures.insert(id, capture);
+        Ok(id)
+    }
+    fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String> {
+        let capture = self
+            .captures
+            .remove(&id)
+            .ok_or("このジョブはすでに回収されています")?;
+        let tty = Terminal(self.terminal);
+        if !cancel && capture.job.state() == State::Running {
+            tty.give(capture.job.pgid);
+        }
+        let out = capture.finish(cancel)?;
+        Ok(Output {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            status: out.status,
+            duration: out.duration,
+        })
+    }
+    fn exiting(&self) -> bool {
+        self.exit.is_some()
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        for job in self.jobs.values() {
+            if !matches!(job.state(), State::Done(_)) {
+                let _ = job.signal(Signal::SIGHUP);
+                if job.state() == State::Stopped {
+                    let _ = job.signal(Signal::SIGCONT);
+                }
+            }
+        }
+        for capture in self.captures.values() {
+            let _ = capture.job.signal(Signal::SIGKILL);
+        }
     }
 }

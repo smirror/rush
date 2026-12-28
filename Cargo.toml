@@ -9,6 +9,7 @@ default-run = "rush"
 [dependencies]
 dirs = "5.0.1"
 rustyline = "14.0.0"
+serde_json = "1"
 nix = { version = "0.28.0", features = ["process", "signal", "term"] }
 
 [dev-dependencies]

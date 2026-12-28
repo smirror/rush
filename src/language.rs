@@ -1,0 +1,432 @@
+//! 行単位の言語。コマンド自体の解析と実行は Host に任せる。
+use serde_json::Value as Json;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+pub trait Host {
+    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String>;
+    fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String>;
+    fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String>;
+    fn exiting(&self) -> bool;
+}
+
+pub struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub status: i32,
+    pub duration: Duration,
+}
+
+#[derive(Clone)]
+enum Value {
+    Output(Arc<Output>),
+    Job(usize),
+    Bytes(Vec<u8>),
+    Data(Json),
+}
+
+impl Value {
+    fn field(self, key: &str) -> Result<Self, String> {
+        use Value::*;
+        Ok(match (self, key) {
+            (Output(o), "status") => Data(o.status.into()),
+            (Output(o), "duration") => Data((o.duration.as_millis() as u64).into()),
+            (Output(o), "stderr") => Bytes(o.stderr.clone()),
+            (Output(o), "stdout" | "bytes()") => Bytes(o.stdout.clone()),
+            (Output(o), method) => return Bytes(o.stdout.clone()).field(method),
+            (Bytes(b), "bytes()") => Bytes(b),
+            (Bytes(b), "len()") => Data(b.len().into()),
+            (Bytes(b), "json()") => {
+                Data(serde_json::from_slice(&b).map_err(|e| format!("JSON 変換エラー: {e}"))?)
+            }
+            (Bytes(b), "text()" | "lines()") => {
+                let text = String::from_utf8(b).map_err(|e| format!("UTF-8 変換エラー: {e}"))?;
+                if key == "lines()" {
+                    Data(text.lines().collect::<Vec<_>>().into())
+                } else {
+                    Data(text.into())
+                }
+            }
+            (Data(Json::String(s)), "trim()") => Data(s.trim().into()),
+            (Data(Json::Object(mut fields)), name) => Data(
+                fields
+                    .remove(name)
+                    .ok_or_else(|| format!("JSON に {name} がありません"))?,
+            ),
+            _ => return Err(format!("この値に {key} は使えません")),
+        })
+    }
+
+    fn fields(mut self, keys: &str) -> Result<Self, String> {
+        for key in keys.split('.') {
+            self = self.field(key)?;
+        }
+        Ok(self)
+    }
+
+    fn scalar(self) -> Result<Json, String> {
+        match self {
+            Self::Data(v) if !v.is_array() && !v.is_object() => Ok(v),
+            _ => Err("単一の値が必要です。出力には .text() を使ってください".into()),
+        }
+    }
+}
+
+type Scope = HashMap<String, Value>;
+
+#[derive(Default)]
+pub struct Variables {
+    globals: Scope,
+    locals: Vec<Scope>,
+}
+
+impl Variables {
+    /// コマンドの引数一つに対応する。展開結果を再解析しない。
+    pub fn expand(&self, name: &str) -> Result<String, String> {
+        Ok(match self.get(name)?.scalar()? {
+            Json::String(s) => s,
+            v => v.to_string(),
+        })
+    }
+
+    fn get(&self, path: &str) -> Result<Value, String> {
+        let (name, keys) = path.split_once('.').unwrap_or((path, ""));
+        let v = self
+            .locals
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .or_else(|| self.globals.get(name))
+            .ok_or_else(|| format!("未定義の変数: {name}"))?
+            .clone();
+        if name == path {
+            Ok(v)
+        } else {
+            v.fields(keys)
+        }
+    }
+
+    // 比較と関数の引数ではコマンドを暗黙に起動しない。
+    fn atom(&self, s: &str) -> Result<Value, String> {
+        if let Some(q @ ('\'' | '"')) = s.chars().next() {
+            let text = s[1..]
+                .strip_suffix(q)
+                .filter(|t| !t.contains(q))
+                .ok_or("引用符で囲んだ文字列が必要です")?;
+            Ok(Value::Data(text.into()))
+        } else if let Ok(n) = s.parse::<i64>() {
+            Ok(Value::Data(n.into()))
+        } else {
+            self.get(s.strip_prefix('$').unwrap_or(s))
+        }
+    }
+}
+
+fn word(s: &str) -> (&str, &str) {
+    // 式の文字列リテラルでは、囲んだ空白も一つの値に含める。
+    let start = match s.chars().next() {
+        Some(q @ ('\'' | '"')) => s[1..].find(q).map_or(s.len(), |i| i + 2),
+        _ => 0,
+    };
+    let end = s[start..]
+        .find(char::is_whitespace)
+        .map_or(s.len(), |i| start + i);
+    (&s[..end], s[end..].trim_start())
+}
+
+fn identifier(s: &str) -> Result<&str, String> {
+    if s.is_empty()
+        || s.as_bytes()[0].is_ascii_digit()
+        || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Err(format!("不正な名前: {s}"));
+    }
+    Ok(s)
+}
+
+// 引用中の ')' やエスケープされた ')' ではコマンドを終えない。
+fn command_expr(expr: &str) -> Result<(&str, &str), String> {
+    let mut quote = None;
+    let mut chars = expr.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (None, ')') => return Ok((&expr[..i], &expr[i + 1..])),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if q == c => quote = None,
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
+            _ => (),
+        }
+    }
+    Err("コマンドを閉じる ) が必要です".into())
+}
+
+type Block = Vec<(usize, Statement)>;
+
+struct Function {
+    params: Vec<String>,
+    body: Block,
+}
+
+enum Statement {
+    Let(String, String),
+    If(String, Block, Block),
+    For(String, String, Block),
+    Define(String, Arc<Function>),
+    Command(String),
+}
+
+const LIMIT: usize = 32;
+
+// 実行前にブロック全体を組み立てる。戻り値の bool は `} else {` での終了。
+fn parse<'a>(
+    lines: &mut impl Iterator<Item = (usize, &'a str)>,
+    depth: usize,
+    allow_else: bool,
+) -> Result<(Block, bool), String> {
+    if depth > LIMIT {
+        return Err("ブロックの入れ子が深すぎます".into());
+    }
+    let mut body = Vec::new();
+    while let Some((i, raw)) = lines.next() {
+        let n = i + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "}" && depth != 0 {
+            return Ok((body, false));
+        }
+        if line == "} else {" && allow_else {
+            return Ok((body, true));
+        }
+        let error = || format!("{n} 行目: 構文エラー: {line}");
+        let (head, rest) = word(line);
+        let stmt = match head {
+            "let" => {
+                let (name, expr) = rest.split_once('=').ok_or_else(error)?;
+                if expr.trim().is_empty() {
+                    return Err(error());
+                }
+                Statement::Let(identifier(name.trim())?.into(), expr.trim().into())
+            }
+            "if" | "for" | "fn" => {
+                let header = rest
+                    .strip_suffix(" {")
+                    .filter(|h| !h.is_empty())
+                    .ok_or_else(error)?
+                    .trim_end();
+                let (inner, has_else) = parse(lines, depth + 1, head == "if")?;
+                let (name, args) = word(header);
+                match head {
+                    "if" => {
+                        let other = if has_else {
+                            parse(lines, depth + 1, false)?.0
+                        } else {
+                            vec![]
+                        };
+                        Statement::If(header.into(), inner, other)
+                    }
+                    "for" => {
+                        let (keyword, expr) = word(args);
+                        if keyword != "in" || expr.is_empty() {
+                            return Err(error());
+                        }
+                        Statement::For(identifier(name)?.into(), expr.into(), inner)
+                    }
+                    _ if depth == 0 => {
+                        let mut params = vec![];
+                        for param in args.split_whitespace() {
+                            if params.iter().any(|p| p == param) {
+                                return Err(error());
+                            }
+                            params.push(identifier(param)?.to_owned());
+                        }
+                        Statement::Define(
+                            identifier(name)?.into(),
+                            Arc::new(Function {
+                                params,
+                                body: inner,
+                            }),
+                        )
+                    }
+                    _ => return Err(error()),
+                }
+            }
+            "else" | "spawn" | "}" | "{" => return Err(error()),
+            _ if line.ends_with(" {") => return Err(error()),
+            _ => Statement::Command(raw.trim_start().into()),
+        };
+        body.push((n, stmt));
+    }
+    if depth != 0 {
+        return Err("ブロックを閉じる } が必要です".into());
+    }
+    Ok((body, false))
+}
+
+#[derive(Default)]
+pub struct Language {
+    vars: Variables,
+    functions: HashMap<String, Arc<Function>>,
+}
+
+impl Language {
+    pub fn eval(&mut self, source: &str, host: &mut impl Host) -> Result<i32, String> {
+        let (body, _) = parse(&mut source.lines().enumerate(), 0, false)?;
+        self.execute(&body, host)
+    }
+
+    fn execute(&mut self, body: &Block, host: &mut impl Host) -> Result<i32, String> {
+        let mut status = 0;
+        for (n, stmt) in body {
+            if host.exiting() {
+                break;
+            }
+            status = self
+                .statement(stmt, host)
+                .map_err(|e| format!("{n} 行目: {e}"))?;
+        }
+        Ok(status)
+    }
+
+    fn scoped(&mut self, body: &Block, scope: Scope, host: &mut impl Host) -> Result<i32, String> {
+        if self.vars.locals.len() >= LIMIT {
+            return Err("呼び出しが深すぎます".into());
+        }
+        self.vars.locals.push(scope);
+        let result = self.execute(body, host);
+        self.vars.locals.pop();
+        result
+    }
+
+    fn statement(&mut self, stmt: &Statement, host: &mut impl Host) -> Result<i32, String> {
+        match stmt {
+            Statement::Let(name, expr) => {
+                let value = self.expression(expr, host)?;
+                self.vars
+                    .locals
+                    .last_mut()
+                    .unwrap_or(&mut self.vars.globals)
+                    .insert(name.clone(), value);
+                Ok(0)
+            }
+            Statement::Define(name, f) => {
+                self.functions.insert(name.clone(), f.clone());
+                Ok(0)
+            }
+            Statement::Command(line) => self.command(line, host),
+            Statement::If(test, yes, no) => {
+                let (left, rest) = word(test);
+                let (op, right) = word(rest);
+                let cond = if matches!(op, "==" | "!=") {
+                    let equal =
+                        self.vars.atom(left)?.scalar()? == self.vars.atom(right)?.scalar()?;
+                    equal == (op == "==")
+                } else {
+                    let status = self.command(test, host)?;
+                    if host.exiting() {
+                        return Ok(status);
+                    }
+                    status == 0
+                };
+                self.scoped(if cond { yes } else { no }, Scope::new(), host)
+            }
+            Statement::For(name, expr, body) => {
+                let value = if expr.starts_with('(') {
+                    self.expression(expr, host)?
+                } else {
+                    self.vars.atom(expr)?
+                };
+                let Value::Data(Json::Array(values)) = value else {
+                    return Err("for には .lines() または JSON 配列が必要です".into());
+                };
+                let mut status = 0;
+                for v in values {
+                    status =
+                        self.scoped(body, Scope::from([(name.clone(), Value::Data(v))]), host)?;
+                    if host.exiting() {
+                        break;
+                    }
+                }
+                Ok(status)
+            }
+        }
+    }
+
+    fn command(&mut self, line: &str, host: &mut impl Host) -> Result<i32, String> {
+        let (name, args) = word(line.trim_end());
+        if matches!(name, "await" | "cancel") {
+            return Ok(self.wait(args, name == "cancel", host)?.status);
+        }
+        let Some(f) = self.functions.get(name).cloned() else {
+            return host.run(line, &self.vars);
+        };
+        let mut scope = Scope::new();
+        let mut remaining = args;
+        for param in &f.params {
+            let (arg, rest) = word(remaining);
+            if arg.is_empty() {
+                return Err("関数の引数が足りません".into());
+            }
+            scope.insert(param.clone(), self.vars.atom(arg)?);
+            remaining = rest;
+        }
+        if !remaining.is_empty() {
+            return Err("関数の引数が多すぎます".into());
+        }
+        self.scoped(&f.body, scope, host)
+    }
+
+    fn wait(&self, args: &str, cancel: bool, host: &mut impl Host) -> Result<Output, String> {
+        let Value::Job(id) = self.vars.atom(args)? else {
+            return Err("spawn の結果が必要です".into());
+        };
+        host.wait(id, cancel)
+    }
+
+    fn expression(&self, expr: &str, host: &mut impl Host) -> Result<Value, String> {
+        let (head, args) = word(expr);
+        match head {
+            "spawn" if args.is_empty() => return Err("spawn にコマンドが必要です".into()),
+            "spawn" => return host.capture(args, &self.vars, true).map(Value::Job),
+            "await" | "cancel" => {
+                return Ok(Value::Output(Arc::new(self.wait(
+                    args,
+                    head == "cancel",
+                    host,
+                )?)))
+            }
+            _ => (),
+        }
+        if expr.starts_with(['\'', '"', '$'])
+            || expr.parse::<i64>().is_ok()
+            || (args.is_empty()
+                && head
+                    .split_once('.')
+                    .is_some_and(|(name, _)| identifier(name).is_ok()))
+        {
+            return self.vars.atom(expr);
+        }
+        let (line, suffix) = if let Some(expr) = expr.strip_prefix('(') {
+            command_expr(expr)?
+        } else {
+            (expr, "")
+        };
+        if line.trim().is_empty()
+            || (!suffix.is_empty()
+                && (!suffix.starts_with('.')
+                    || suffix[1..]
+                        .split('.')
+                        .any(|s| s.is_empty() || s.contains(char::is_whitespace))))
+        {
+            return Err("不正なコマンド式です".into());
+        }
+        let id = host.capture(line, &self.vars, false)?;
+        let out = Value::Output(Arc::new(host.wait(id, false)?));
+        match suffix.strip_prefix('.') {
+            Some(keys) => out.fields(keys),
+            None => Ok(out),
+        }
+    }
+}

@@ -1,0 +1,257 @@
+#[path = "../src/language.rs"]
+mod language;
+
+use language::{Host, Language, Variables};
+use std::{
+    fs,
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
+use tempfile::tempdir;
+use wait_timeout::ChildExt;
+
+fn script(source: &str) -> Output {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("test.rush"), source).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .arg("test.rush")
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if child
+        .wait_timeout(Duration::from_secs(5))
+        .unwrap()
+        .is_none()
+    {
+        let _ = child.kill();
+        child.wait().unwrap();
+        panic!("rush did not return after {source:?}");
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn captures_the_same_pipeline_and_iterates_lines_without_word_splitting() {
+    let out = script(
+        r#"
+# Same pipeline as a statement and as an expression
+printf '%s\n' 'a b' '' | cat
+let result = printf '%s\n' 'a b' '' | cat
+if result.status == 0 {
+    for file in result.lines() {
+        printf '<%s>\n' $file
+    }
+} else {
+    exit 9
+}
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"a b\n\n<a b>\n<>\n");
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn literal_and_json_values_are_data_not_command_syntax() {
+    let out = script(
+        r#"
+let value = 'a | b && false > marker'
+let data = (printf '%s' '{"nested":{"field":"a b"},"items":[1,2]}').json()
+let text = (printf ' ) \n').text().trim()
+printf '<%s>\n' $value '$value' "$value" pre$value $data.nested.field $text
+for item in data.items {
+    printf '%s' $item
+}
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"<a | b && false > marker>\n<$value>\n<$value>\n<pre$value>\n<a b>\n<)>\n12"
+    );
+}
+
+#[test]
+fn nonzero_is_a_result_and_does_not_merge_stderr_into_stdout() {
+    let out = script(
+        r#"
+let r = cat missing-file
+let err = r.stderr.text()
+let text = r.stdout.text()
+if false {
+    exit 8
+} else {
+    if r.status != 0 {
+        printf '<%s> %s' $text $err
+    }
+}
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.starts_with("<> ") && stdout.contains("missing-file"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn malformed_json_and_invalid_utf8_stop_the_script_only_at_conversion() {
+    for (source, conversion, reason) in [("[", "json", "JSON"), (r"\377", "text", "UTF-8")] {
+        let out = script(&format!(
+            r#"
+let raw = (printf '{source}').bytes()
+let n = raw.len()
+printf '%s' $n
+let invalid = raw.{conversion}()
+printf unreachable
+"#
+        ));
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"1");
+        assert!(String::from_utf8(out.stderr).unwrap().contains(reason));
+    }
+}
+
+#[test]
+fn awaits_a_pipeline_and_cancels_another_job() {
+    let out = script(
+        r#"
+let job = spawn printf 'a b' | cat
+let slow = spawn sleep 10
+let r = await job
+cancel slow
+let text = r.text()
+printf '%s:%s' $r.status $text
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"0:a b");
+}
+
+#[test]
+fn exit_inside_a_function_stops_nested_blocks_and_the_script() {
+    let out = script(
+        r#"
+fn stop item {
+    printf '%s' $item
+    exit 7
+}
+for item in (printf 'first\nsecond\n').lines() {
+    stop $item
+    printf unreachable
+}
+printf unreachable
+"#,
+    );
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert_eq!(out.stdout, b"first");
+}
+
+#[derive(Default)]
+struct Recorder(Vec<String>);
+
+impl Host for Recorder {
+    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+        let value = match line.strip_prefix("show $") {
+            Some(name) => vars.expand(name)?,
+            None => line.to_owned(),
+        };
+        self.0.push(value);
+        Ok(0)
+    }
+
+    fn capture(&mut self, line: &str, _: &Variables, background: bool) -> Result<usize, String> {
+        self.0.push(format!("capture {background}: {line}"));
+        Ok(self.0.len())
+    }
+
+    fn wait(&mut self, id: usize, cancel: bool) -> Result<language::Output, String> {
+        self.0.push(format!("wait {id}: {cancel}"));
+        Ok(language::Output {
+            stdout: b" one two \r\n\n".to_vec(),
+            stderr: vec![0xff],
+            status: 12,
+            duration: Duration::from_millis(123),
+        })
+    }
+
+    fn exiting(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn definitions_persist_across_inputs_and_errors_restore_local_bindings() {
+    let mut lang = Language::default();
+    let mut host = Recorder::default();
+    lang.eval("let name = 'original value'", &mut host).unwrap();
+    lang.eval("fn check name {\nshow $name\nshow $unknown\n}", &mut host)
+        .unwrap();
+    assert!(lang.eval("check 'local value'", &mut host).is_err());
+    lang.eval("show $name", &mut host).unwrap();
+    assert_eq!(host.0, ["local value", "original value"]);
+}
+
+#[test]
+fn waits_only_when_requested_and_keeps_bytes_until_conversion() {
+    let mut lang = Language::default();
+    let mut host = Recorder::default();
+    let code = lang
+        .eval(
+            r#"
+let later = spawn long | pipeline
+let r = capture-now
+if r.status == 12 {
+    show $r.duration
+    for row in r.lines() {
+        show $row
+    }
+}
+cancel later
+"#,
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(code, 12);
+    assert_eq!(
+        host.0,
+        [
+            "capture true: long | pipeline",
+            "capture false: capture-now",
+            "wait 2: false",
+            "123",
+            " one two ",
+            "",
+            "wait 1: true"
+        ]
+    );
+    for expr in [
+        "show $r",
+        "show $r.stderr",
+        "let e = r.stderr.text()",
+        "let e = r.json()",
+    ] {
+        assert!(lang.eval(expr, &mut host).is_err(), "{expr}");
+    }
+}
+
+#[test]
+fn malformed_blocks_never_start_commands_and_recursion_is_bounded() {
+    let mut lang = Language::default();
+    let mut host = Recorder::default();
+    for source in [
+        "run\nif true {\nrun",
+        "run\n}",
+        "run\nfor x of y {\n}",
+        "fn again {\nagain\n}\nagain",
+    ] {
+        assert!(lang.eval(source, &mut host).is_err(), "{source}");
+    }
+    assert!(host.0.is_empty());
+}
