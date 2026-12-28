@@ -57,6 +57,30 @@ def search(home):
     print('PASS: Ctrl+R matches, next, cancel, miss and accept; fuzzy file and alias Tab')
 
 
+def expression_paths(home):
+    root=Path(home)
+    (root/'victim').write_bytes(b'original')
+    cases=[('vtxt','victim).text()',r'victim\).text\(\)'),
+           ('rjs','report).json()',r'report\).json\(\)'),
+           ('pln','plain','plain')]
+    for _,name,_ in cases:
+        (root/name).write_bytes(b'untouched')
+
+    def check(fd,command,until):
+        for i,(query,name,escaped) in enumerate(cases):
+            prefix=f'let result{i} = (echo data >'
+            os.write(fd,(prefix+','+query+'\t').encode())
+            until((prefix+escaped).encode())
+            assert (root/name).read_bytes()==b'untouched'
+            assert (root/'victim').read_bytes()==b'original'
+            command(').text()')
+            assert (root/name).read_bytes()==b'data\n',name
+            assert (root/'victim').read_bytes()==b'original'
+            assert not (root/'report').exists()
+    session(home,check)
+    print('PASS: expression Tab preserves literal parentheses, exact redirect and existing sibling')
+
+
 def navigation(home):
     root = Path(home)
     repo = root / 'repo'
@@ -144,6 +168,8 @@ def reload_settings(home):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-editor-') as home:
         search(home)
+    with tempfile.TemporaryDirectory(prefix='rush-expression-') as home:
+        expression_paths(home)
     with tempfile.TemporaryDirectory(prefix='rush-nav-') as home:
         navigation(home)
     with tempfile.TemporaryDirectory(prefix='rush-lines-') as home:

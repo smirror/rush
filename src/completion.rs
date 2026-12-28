@@ -251,11 +251,17 @@ pub fn rank(prefix: &str, names: &mut Vec<String>) {
 
 fn escape(text: &str) -> String {
     let mut escaped = String::new();
+    // Quote for both grammars: the statement layer recognizes parentheses
+    // and block delimiters before the pipeline parser consumes backslashes.
     for c in text.chars() {
-        if c.is_whitespace() || "\\\"'|&;<>$@*?[]".contains(c) {
+        if c.is_whitespace() || "\\\"'|&;<>$@*?[](){}#".contains(c) {
             escaped.push('\\');
         }
         escaped.push(c);
+    }
+    // Statement parsing trims trailing whitespace before tokenization.
+    if text.ends_with(char::is_whitespace) {
+        escaped.push_str("''");
     }
     escaped
 }
@@ -334,6 +340,41 @@ mod tests {
             ..search
         }
         .allowed(Path::new("/")));
+    }
+
+    #[test]
+    fn completed_names_survive_both_expression_and_redirect_parsing() {
+        for name in [
+            "victim).text()",
+            "a(b)",
+            "file {",
+            "a ) | cat",
+            "trailing ",
+            "x\\).json()",
+            "@name",
+            "2>log",
+            "猫'\"犬",
+        ] {
+            let escaped = escape(name);
+            let text = format!("printf data >{escaped}).text()");
+            let (line, suffix) = crate::language::command_expr(&text).unwrap();
+            assert_eq!(suffix, ".text()", "{name}");
+            let cmd = crate::parser::parse(line)
+                .unwrap()
+                .remove(0)
+                .resolve(true, Ok)
+                .unwrap()
+                .commands
+                .remove(0);
+            assert_eq!(
+                cmd.redirects,
+                [crate::parser::Redirect::Output {
+                    path: name.into(),
+                    append: false,
+                    stderr: false
+                }]
+            );
+        }
     }
 
     #[test]

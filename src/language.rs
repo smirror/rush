@@ -145,7 +145,7 @@ pub(crate) fn identifier(s: &str) -> Result<&str, String> {
 }
 
 // 引用中の ')' やエスケープされた ')' ではコマンドを終えない。
-fn command_expr(expr: &str) -> Result<(&str, &str), String> {
+pub(crate) fn command_expr(expr: &str) -> Result<(&str, &str), String> {
     let mut quote = None;
     let mut chars = expr.char_indices();
     while let Some((i, c)) = chars.next() {
