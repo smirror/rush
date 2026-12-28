@@ -69,7 +69,7 @@ fn invalid_lines_do_not_start_even_the_first_process() {
     let dir = tempdir().unwrap();
     let output = run(
         dir.path(),
-        "mkdir left |\nmkdir quoted 'x\nmkdir right | printf 'x\nmkdir third | cat | cat\nprintf ok\nexit\n",
+        "mkdir left |\nmkdir quoted 'x\nmkdir right | printf 'x\nmkdir third | cat | cat >\nprintf ok\nexit\n",
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"ok");
@@ -77,6 +77,34 @@ fn invalid_lines_do_not_start_even_the_first_process() {
     for marker in ["left", "quoted", "right", "third"] {
         assert!(!dir.path().join(marker).exists(), "started mkdir {marker}");
     }
+}
+
+#[test]
+fn binary_pipeline_redirects_and_short_circuits() {
+    let dir = tempdir().unwrap();
+    let bytes = [0, 255, 0x80, 10].repeat(50000);
+    std::fs::write(dir.path().join("in"), &bytes).unwrap();
+    let output = run(
+        dir.path(),
+        concat!(
+            "cat < in | cat | cat > 'out data'\n",
+            "false && printf bad >> 'out data' || printf ok >> 'out data'\n",
+            "true || printf bad > bad\n",
+            "ls missing1 2>errors\nls missing2 2>>errors\n",
+            "ls missing3 2>&1 | cat > combined\n",
+            "yes | head -n 1 | wc -l\nexit\n"
+        ),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::str::from_utf8(&output.stdout).unwrap().trim(), "1");
+    let read = |name| std::fs::read(dir.path().join(name)).unwrap();
+    assert_eq!(read("out data"), [bytes.as_slice(), b"ok"].concat());
+    assert!(!dir.path().join("bad").exists());
+    let errors = String::from_utf8(read("errors")).unwrap();
+    assert!(errors.contains("missing1") && errors.contains("missing2"));
+    assert!(String::from_utf8(read("combined"))
+        .unwrap()
+        .contains("missing3"));
 }
 
 #[test]
