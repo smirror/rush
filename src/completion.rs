@@ -171,7 +171,7 @@ impl Search {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if !name.starts_with(prefix)
+            if !matches_name(&name, prefix)
                 || name.chars().any(char::is_control)
                 || (name.starts_with('.') && !prefix.starts_with('.'))
                 || !self.allowed(&entry.path())
@@ -209,6 +209,43 @@ impl Search {
             }
             results.insert(if is_dir { format!("{name}/") } else { name });
         }
+    }
+}
+
+// A leading comma in the final path component opts into subsequence
+// matching on Tab. No second filesystem scan on a prefix miss.
+fn score(name: &str, query: &str) -> Option<(bool, usize, usize)> {
+    if query.is_empty() {
+        return None;
+    }
+    let mut chars = name.char_indices();
+    let mut end = 0;
+    for wanted in query.chars() {
+        let (i, c) = chars.find(|(_, c)| c.eq_ignore_ascii_case(&wanted))?;
+        end = i + c.len_utf8();
+    }
+    Some((!name.starts_with(query), end, name.len()))
+}
+
+pub fn matches_name(name: &str, prefix: &str) -> bool {
+    match prefix.strip_prefix(',') {
+        Some(query) => score(name, query).is_some(),
+        None => name.starts_with(prefix),
+    }
+}
+
+pub fn rank(prefix: &str, names: &mut Vec<String>) {
+    let leaf = prefix.rsplit('/').next().unwrap_or_default();
+    if let Some(query) = leaf.strip_prefix(',') {
+        names.sort_by_cached_key(|name| {
+            let part = name
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
+            score(part, query).unwrap_or((true, usize::MAX, usize::MAX))
+        });
+        names.truncate(100);
     }
 }
 
@@ -288,6 +325,22 @@ mod tests {
             ..search
         }
         .allowed(Path::new("/")));
+    }
+
+    #[test]
+    fn fuzzy_order_and_prefix_isolation() {
+        let mut names = vec![
+            "dir/something-more".into(),
+            "dir/some".into(),
+            "dir/smoke".into(),
+        ];
+        rank("dir/,sm", &mut names);
+        assert_eq!(names, ["dir/smoke", "dir/some", "dir/something-more"]);
+        assert!(matches_name("Some More", ",sm"));
+        assert!(matches_name("猫の写真", ",猫写"));
+        assert!(!matches_name("Some More", "sm"));
+        assert!(!matches_name("abc", ",ca"));
+        assert!(!matches_name("abc", ","));
     }
 
     #[test]

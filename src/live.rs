@@ -137,7 +137,7 @@ impl Completer for Live {
         };
         let mut matches: Vec<String> = choices
             .iter()
-            .filter(|s| s.starts_with(edit.prefix))
+            .filter(|s| crate::completion::matches_name(s, edit.prefix))
             .map(|s| s.to_string())
             .collect();
         let first = edit.stage.words.first().map(String::as_str);
@@ -145,7 +145,7 @@ impl Completer for Live {
             matches.extend(
                 self.aliases
                     .keys()
-                    .filter(|s| s.starts_with(edit.prefix))
+                    .filter(|s| crate::completion::matches_name(s, edit.prefix))
                     .cloned(),
             );
         }
@@ -165,6 +165,7 @@ impl Completer for Live {
         }
         let mut seen = std::collections::HashSet::new();
         matches.retain(|name| seen.insert(name.clone()));
+        crate::completion::rank(edit.prefix, &mut matches);
         Ok((pos - edit.prefix.len(), matches))
     }
 }
