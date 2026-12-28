@@ -313,6 +313,9 @@ impl Host for Shell {
     fn exiting(&self) -> bool {
         self.exit.is_some()
     }
+    fn set_status(&mut self, status: i32) {
+        self.status = status;
+    }
 }
 
 impl Drop for Shell {

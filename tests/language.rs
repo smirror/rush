@@ -135,6 +135,39 @@ printf '%s:%s' $r.status $text
 }
 
 #[test]
+fn async_results_observe_failure_duration_and_cancellation() {
+    let output = script(
+        r#"
+let delayed = spawn sleep 0.05 | false
+let pending = spawn sleep 30
+let cancelled = cancel pending
+let failed = await delayed
+printf '%s %s %s' $failed.status $failed.duration $cancelled.status
+false
+let ok = 1
+exit
+"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let line = std::str::from_utf8(&output.stdout).unwrap();
+    let fields: Vec<i32> = line
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!(fields[0], 1);
+    assert!(fields[1] >= 40, "elapsed ms: {}", fields[1]);
+    assert_eq!(fields[2], 137);
+}
+
+#[test]
+fn output_budget_only_applies_to_captured_streams() {
+    let out = script("head -c 9000000 /dev/zero | wc -c\nlet r = head -c 9000000 /dev/zero\n");
+    assert_eq!(std::str::from_utf8(&out.stdout).unwrap().trim(), "9000000");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("8 MiB"));
+}
+
+#[test]
 fn exit_inside_a_function_stops_nested_blocks_and_the_script() {
     let out = script(
         r#"

@@ -7,6 +7,7 @@ pub trait Host {
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String>;
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String>;
     fn exiting(&self) -> bool;
+    fn set_status(&mut self, _status: i32) {}
 }
 
 pub struct Output {
@@ -286,6 +287,7 @@ impl Language {
             status = self
                 .statement(stmt, host)
                 .map_err(|e| format!("{n} 行目: {e}"))?;
+            host.set_status(status);
         }
         Ok(status)
     }
