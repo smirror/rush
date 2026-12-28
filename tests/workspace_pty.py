@@ -24,13 +24,21 @@ def padded_png(size):
     return PNG[:-12] + chunk + PNG[-12:]
 
 
-def exercise(run, home, kitty):
+def exercise(run, home, kitty, fd, iterm):
     # Capturing the left command alone would preserve the wrong row order.
     run("pin before printf 'beta\\nalpha\\n' | sort")
     run("pin after printf 'alpha\\ngamma\\n'")
     assert b"alpha\nbeta\n" in run("recall before")
     diff = run("compare before after")
     assert b"first difference at byte 6" in diff and b"beta" in diff and b"gamma" in diff, diff
+    side = run('compare --side before after').decode()
+    assert '│' in side and 'different' in side
+    assert any('beta' in line and '≠' in line and 'gamma' in line for line in side.splitlines())
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 30, 0, 0))
+    stacked = run('compare --side before after')
+    assert b'[before]' in stacked and b'[after]' in stacked and b'first difference' in stacked
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 160, 0, 0))
+    assert b'alpha\nbeta' in run('cat @file:before')
     run("pin words printf 'two words'")
     assert b"words: 9 bytes" in run("pins")
     assert b"<two words>\n" in run("printf '<%s>\\n' @words")
@@ -60,6 +68,8 @@ def exercise(run, home, kitty):
         assert b"PNG 1x1" in output and b"68 bytes" in output, output
         if kitty:
             assert b"\x1b_Ga=T,f=100," in output and b"q=2,m=0;" + encoded.encode() + b"\x1b\\" in output, output
+        elif iterm:
+            assert b'\x1b]1337;File=inline=1;' in output and b':' + encoded.encode() + b'\x07' in output
         else:
             assert b"\x1b" not in output and encoded.encode() not in output, output
     run("image disk --base64 !!!", ok=False)
@@ -80,6 +90,8 @@ def exercise(run, home, kitty):
 
 def session(home, term):
     env = dict(HOME=str(home), TMPDIR=str(home), LANG="en_US.UTF-8", PATH="/usr/bin:/bin", TERM=term)
+    if term == 'iterm':
+        env.update(TERM='xterm-256color', TERM_PROGRAM='iTerm.app')
     pid, fd = os.forkpty()
     if not pid:
         try:
@@ -116,7 +128,7 @@ def session(home, term):
     try:
         signal.alarm(15)
         prompt()
-        exercise(run, home, term == "xterm-kitty")
+        exercise(run, home, term == "xterm-kitty", fd, term == 'iterm')
         os.write(fd, b"exit\r")
         try:
             while os.read(fd, 4096):
@@ -144,7 +156,7 @@ def timeout(signum, frame):
 
 if __name__ == "__main__":
     signal.signal(signal.SIGALRM, timeout)
-    for term in ("xterm-256color", "xterm-kitty"):
+    for term in ("xterm-256color", "xterm-kitty", "iterm"):
         tmp = tempfile.TemporaryDirectory(prefix="rush-workspace-")
         try:
             with tmp as directory:

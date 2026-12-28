@@ -1,4 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+mod clipboard;
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -10,7 +12,8 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INLINE: usize = 256 * 1024;
 const TOO_LARGE: &str = "固定できる結果は 4 MiB までです";
 const NOT_FOUND: &str = "指定した結果は固定されていません";
-const IMAGE_USAGE: &str = "usage: image NAME PATH | image NAME --base64 DATA";
+const IMAGE_USAGE: &str =
+    "usage: image NAME PATH | image NAME --base64 DATA | image NAME --clipboard";
 
 #[derive(Debug, Default)]
 pub struct Workspace {
@@ -71,7 +74,8 @@ impl Workspace {
             ("recall", [key]) => self.recall(key),
             ("recall", _) => Err("usage: recall NAME".into()),
             ("compare", [left, right]) => self.compare(left, right),
-            ("compare", _) => Err("usage: compare LEFT RIGHT".into()),
+            ("compare", [flag, left, right]) if flag == "--side" => self.side(left, right),
+            ("compare", _) => Err("usage: compare [--side] LEFT RIGHT".into()),
             ("image", [key, input @ ..]) => self.image(key, input),
             ("image", _) => Err(IMAGE_USAGE.into()),
             _ => return None,
@@ -109,8 +113,50 @@ impl Workspace {
         Ok(())
     }
 
+    fn side(&self, left: &str, right: &str) -> Result<(), String> {
+        let a = self.lookup(left)?;
+        let b = self.lookup(right)?;
+        let width = columns();
+        if width < 36 {
+            self.recall(left)?;
+            self.recall(right)?;
+            return self.compare(left, right);
+        }
+        let col = (width - 5) / 2;
+        let row = |l: &str, r: &str, sep: &str| {
+            let l = fit(l, col);
+            println!(
+                "{l}{} {sep} {}",
+                " ".repeat(col.saturating_sub(l.width())),
+                fit(r, col)
+            );
+        };
+        row(left, right, "│");
+        let mut lhs = a.split_inclusive(|&b| b == b'\n');
+        let mut rhs = b.split_inclusive(|&b| b == b'\n');
+        let show = |line: Option<&[u8]>| {
+            line.map_or_else(String::new, |bytes| {
+                excerpt(bytes.strip_suffix(b"\n").unwrap_or(bytes), 0)
+            })
+        };
+        for _ in 0..12 {
+            let (l, r) = (lhs.next(), rhs.next());
+            if l.is_none() && r.is_none() {
+                break;
+            }
+            row(&show(l), &show(r), if l == r { "│" } else { "≠" });
+        }
+        if lhs.next().is_some() || rhs.next().is_some() {
+            println!("…");
+        }
+        println!("{}", if a == b { "identical" } else { "different" });
+        Ok(())
+    }
+
     fn image(&mut self, key: &str, input: &[String]) -> Result<(), String> {
+        self.validate_name(key)?;
         let data = match input {
+            [flag] if flag == "--clipboard" => clipboard::read()?,
             [flag, encoded] if flag == "--base64" => {
                 if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
                     return Err(TOO_LARGE.into());
@@ -130,6 +176,38 @@ impl Workspace {
         show_png(&self.pins[key], width, height);
         Ok(())
     }
+}
+
+fn columns() -> usize {
+    let mut size = nix::libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ writes a single winsize to a valid mutable address.
+    if unsafe { nix::libc::ioctl(1, nix::libc::TIOCGWINSZ, &mut size) } == 0 && size.ws_col > 0 {
+        usize::from(size.ws_col).min(240)
+    } else {
+        80
+    }
+}
+
+fn fit(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut left = width.saturating_sub(1);
+    let mut out = String::new();
+    for c in text.chars() {
+        let Some(n) = left.checked_sub(c.width().unwrap_or(0)) else {
+            break;
+        };
+        left = n;
+        out.push(c);
+    }
+    out.push('…');
+    out
 }
 
 // 出力を端末の制御列として再生しない。比較では差の手前も最大 40 バイト残す。
@@ -185,7 +263,7 @@ fn png_size(data: &[u8]) -> Option<(u32, u32)> {
 fn show_png(data: &[u8], width: u32, height: u32) {
     println!("PNG {width}x{height}");
     if !io::stdout().is_terminal()
-        || env::var("TERM").as_deref() != Ok("xterm-kitty")
+        || env::var("TERM").as_deref() == Ok("dumb")
         || env::var_os("TMUX").is_some()
         || env::var_os("STY").is_some()
         || data.len() > MAX_INLINE
@@ -198,6 +276,13 @@ fn show_png(data: &[u8], width: u32, height: u32) {
     let cols = (16 * width / height).clamp(1, 32);
     let rows = (16 * height / width).clamp(1, 8);
     let encoded = STANDARD.encode(data);
+    if env::var("TERM_PROGRAM").as_deref() == Ok("iTerm.app") {
+        println!("\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio=1:{encoded}\x07",data.len());
+        return;
+    }
+    if env::var("TERM").as_deref() != Ok("xterm-kitty") {
+        return;
+    }
     let mut remaining = encoded.as_str();
     let params = format!("a=T,f=100,c={cols},r={rows},");
     let mut header = params.as_str();
