@@ -129,7 +129,7 @@ impl Stage {
     pub(super) fn warnings(&self) -> impl Iterator<Item = &'static str> {
         let (flags, args) = self.operands();
         let long = |flag: &str| flags.iter().any(|s| s == flag);
-        let risk = match self.words[0].rsplit('/').next().unwrap_or_default() {
+        let risk = match self.executable() {
             "rm" if self.flag('r') || self.flag('R') || long("--recursive") => {
                 Some("[警告: 再帰削除] ")
             }
@@ -218,7 +218,7 @@ impl Stage {
         if !self.redirects.is_empty() {
             return Stream::Unknown;
         }
-        match self.words[0].as_str() {
+        match self.executable() {
             "jq" if self.jq_opts() => {
                 if self.flag('r')
                     || self.flag('j')
@@ -249,7 +249,7 @@ impl Stage {
             return "";
         }
         let (flags, args) = self.operands();
-        let cmd = self.words[0].as_str();
+        let cmd = self.executable();
         if cmd == "jq" {
             if !self.jq_opts()
                 || args.len() > 1

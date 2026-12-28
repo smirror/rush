@@ -51,6 +51,8 @@ def check(binary, home):
         for keys, hint in [
             ("ch\t 75\t victim", '755 → rwxr-xr-x 対象: ["victim"]'),
             ("rm -rf victim >victim", 'rm → "rm": 再帰削除（確認なし指定） 対象: ["victim"] > "victim"（上書き）'),
+            ('/bin/rm -rf victim', '[警告: 再帰削除] 再帰削除（確認なし指定） 対象: ["victim"]'),
+            ('./rm -ri victim', '[警告: 再帰削除] 再帰削除（確認指定） 対象: ["victim"]'),
             ("rm -i -rf victim", '再帰削除（確認なし指定） 対象: ["victim"]'),
             ("rm -rf -i victim", '再帰削除（確認指定） 対象: ["victim"]'),
             ("rm --unknown victim", '削除（確認動作は不明） 対象: ["victim"]'),

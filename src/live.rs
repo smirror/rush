@@ -348,7 +348,7 @@ impl Live {
                 if !edit.summary.is_empty()
                     || !edit.stage.redirects.is_empty()
                     || self.aliases.contains_key(name)
-                    || COMMANDS.contains(&name.as_str())
+                    || COMMANDS.contains(&edit.stage.executable())
                 {
                     self.describe(&mut edit, upstream);
                 }
@@ -417,6 +417,11 @@ fn word(input: &str, at: usize) -> Result<(String, &str), Issue> {
 }
 
 impl Stage {
+    // Match known executables syntactically, without inspecting a path.
+    fn executable(&self) -> &str {
+        self.words[0].rsplit('/').next().unwrap_or_default()
+    }
+
     fn expand(&mut self, aliases: &Aliases) -> Option<String> {
         let replacement = aliases.get(self.words.first()?)?;
         self.words.splice(..1, replacement.iter().cloned()).next()
@@ -456,7 +461,7 @@ impl Stage {
     }
 
     fn explain(&self) -> String {
-        let command = self.words[0].as_str();
+        let command = self.executable();
         let (flags, args) = self.operands();
         let mut text = match command {
             "rm" | "chmod" => {
@@ -608,6 +613,10 @@ mod tests {
     fn risk_and_type_diagnostics_are_conservative() {
         for (line, expected) in [
             ("rm -irf files", "警告: 再帰削除"),
+            ("/bin/rm -rf target", "警告: 再帰削除"),
+            ("./rm -rf target", "再帰削除（確認なし指定）"),
+            ("../tools/chmod -R 777 x", "警告: 再帰権限変更"),
+            ("/bin/ls | /usr/bin/grep a", "[テキスト]"),
             ("rm -f -i file", "確認指定"),
             ("chmod -R 777 x", "警告: 再帰権限変更"),
             ("find . -delete", "警告: 検索結果を削除"),
