@@ -4,7 +4,7 @@ Rust 製の対話型 Unix シェル。普段はコマンドを書くだけ。繰
 
 ## 起動する
 
-Rust の stable ツールチェーンと Cargo を使用する。検証環境は macOS、Rust 1.99.1。リポジトリのルートから起動する。
+Rust の stable ツールチェーンと Cargo を使用する。[検証環境](docs/daily-verification.md)は macOS（Rust 1.99.1）と Linux aarch64 コンテナ（Rust 1.100.1）。リポジトリのルートから起動する。
 
 ```sh
 cargo run

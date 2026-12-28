@@ -4,7 +4,7 @@
 
 ## 現在地
 
-Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力・移行機能を実装した。Linux での rush 本体の検証は保留中。全 CLI や端末を網羅するものではない。以下は macOS での完了条件と検証方法。テストは [README の手順](../README.md) で実行できる。[Phase 0〜4 の検証記録](verification.md)と [Phase 5〜7 の検証記録](daily-verification.md)を参照。
+Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力・移行機能を実装した。macOS と Linux（aarch64 コンテナ）で動作を確認した。全 CLI や端末を網羅するものではない。以下は macOS での完了条件と検証方法。テストは [README の手順](../README.md) で実行できる。[Phase 0〜4 の検証記録](verification.md)と [Phase 5〜7 の検証記録](daily-verification.md)を参照。
 
 ### Phase 0 — 対話の基準点（`3cd8eef`）
 
@@ -55,4 +55,4 @@ Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力�
 
 - [x] `917550f`：[結果の並列表示・PNG 取り込み](workspace.md)。専用ペーストボードとファイル・Base64 を比較し、iTerm2 と Apple Terminal で実際の表示を確認。
 - [x] `bbde884`：[sh 移行](migration.md)に空白区切りの転送と条件演算子を追加。変換前後のファイルも照合。
-- [ ] `8fa4801`：Linux の Bash 5 を使い PTY テストの制御文字処理を修正。Linux での rush ビルド、Rust テスト、対話とスクリプトの実行は Rust 環境を用意してから確認する。
+- [x] `8fa4801` で Bash 5 の制御文字処理を修正。`d985351` を Linux aarch64 でビルドし、Rust 47 件と PTY 5 本、debug / release のスクリプト実行を確認した。
