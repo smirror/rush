@@ -87,11 +87,31 @@ struct Search {
 }
 impl Search {
     fn allowed(&self, path: &Path) -> bool {
+        // ローカルの許可には厳密な一致が必要。非ローカルの境界は
+        // 大小文字が異なる場合にも拒否する。Unicode の正規化や case fold
+        // が必要な成分は、同じ名前かもしれないものとして安全側に倒す。
+        if !path.is_absolute()
+            || !self
+                .mounts
+                .iter()
+                .any(|(root, local)| *local && path.starts_with(root))
+        {
+            return false;
+        }
         self.mounts
             .iter()
-            .filter(|(root, _)| path.starts_with(root))
-            .max_by_key(|(root, _)| root.as_os_str().len())
-            .is_some_and(|(_, local)| *local)
+            .filter(|(_, local)| !*local)
+            .all(|(root, _)| {
+                let mut parts = path.components();
+                !root.components().all(|part| {
+                    let Some(candidate) = parts.next() else {
+                        return false;
+                    };
+                    let a = part.as_os_str().as_encoded_bytes();
+                    let b = candidate.as_os_str().as_encoded_bytes();
+                    !a.is_ascii() || !b.is_ascii() || a.eq_ignore_ascii_case(b)
+                })
+            })
     }
     fn expired(&self) -> bool {
         self.remaining == 0 || self.start.elapsed() > Duration::from_millis(30)
@@ -228,4 +248,65 @@ pub fn candidates(
         .into_iter()
         .map(|s| escape(&format!("{base}{s}")))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nonlocal_boundaries_are_deny_first() {
+        let search = Search {
+            mounts: vec![
+                ("/".into(), true),
+                ("/Volumes/Share".into(), false),
+                ("/Volumes/Share/local".into(), true),
+                ("/Volumes/Café".into(), false),
+            ],
+            start: Instant::now(),
+            remaining: 100,
+        };
+        for name in [
+            "/Volumes/Share",
+            "/volumes/Share/sub",
+            "/VOLUMES/sHaRe/local",
+            "/Volumes/Share/local",
+            "/volumes/Cafe\u{301}/path",
+        ] {
+            assert!(!search.allowed(Path::new(name)), "{name}");
+        }
+        for name in ["/Volumes", "/Users/Share", "/Users/test", "/tmp"] {
+            assert!(search.allowed(Path::new(name)), "{name}");
+        }
+        assert!(!Search {
+            mounts: vec![],
+            ..search
+        }
+        .allowed(Path::new("/")));
+    }
+
+    #[test]
+    fn differently_cased_mount_and_symlink_do_not_enumerate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let mut search = Search {
+            mounts: vec![("/".into(), true), (base.join("Share"), false)],
+            start: Instant::now(),
+            remaining: 100,
+        };
+        let actual = base.join("sHARE");
+        fs::create_dir(&actual).unwrap();
+        fs::write(actual.join("private"), b"").unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        let mut found = BTreeSet::new();
+        for dir in [&actual, &link] {
+            search.list(dir, "p", false, false, &mut found);
+        }
+        assert!(found.is_empty());
+        assert_eq!(search.remaining, 100);
+        search.mounts.pop();
+        search.start = Instant::now();
+        search.list(&link, "p", false, false, &mut found);
+        assert!(found.contains("private"));
+    }
 }
