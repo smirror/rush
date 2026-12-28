@@ -2,6 +2,7 @@ mod completion;
 mod helper;
 mod language;
 mod live;
+mod navigation;
 mod parser;
 mod runtime;
 mod settings;

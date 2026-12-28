@@ -2,6 +2,7 @@ use crate::{
     helper::DynError,
     language::{Host, Language, Output, Variables},
     live::Live,
+    navigation::{git_label, Visits},
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Capture, Job, Mode, State},
     settings::{self, Settings},
@@ -86,6 +87,7 @@ pub struct Shell {
     next_id: usize,
     captures: BTreeMap<usize, (Capture, Inputs)>,
     settings: Settings,
+    visits: Visits,
     workspace: Workspace,
     status: i32,
     exit: Option<i32>,
@@ -101,6 +103,7 @@ impl Shell {
             next_id: 1,
             captures: BTreeMap::new(),
             settings: Settings::default(),
+            visits: Visits::default(),
             workspace: Workspace::default(),
             status: 0,
             exit: None,
@@ -188,6 +191,7 @@ impl Shell {
         }
         let mut source = String::new();
         let mut depth: usize = 0;
+        let mut git = None;
         while self.exit.is_none() && !self.script_interrupted() {
             let prompt = match (interactive, self.status) {
                 (false, _) => "",
@@ -209,6 +213,14 @@ impl Shell {
             if let Some(live) = rl.helper_mut() {
                 live.configure(&self.settings);
             }
+            let decorated;
+            let prompt = if interactive && depth == 0 && self.settings.git_prompt {
+                let label = git.get_or_insert_with(|| git_label().unwrap_or_default());
+                decorated = format!("{label}{prompt}");
+                decorated.as_str()
+            } else {
+                prompt
+            };
             let line = match rl.readline(prompt) {
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => line,
@@ -242,6 +254,7 @@ impl Shell {
             source.push('\n');
             if depth == 0 {
                 self.evaluate(language, &source);
+                git = None;
                 source.clear();
             }
         }
@@ -303,6 +316,8 @@ impl Shell {
                     c.program.as_str(),
                     "exit"
                         | "cd"
+                        | "dirs"
+                        | "jump"
                         | "jobs"
                         | "fg"
                         | "bg"
@@ -383,9 +398,11 @@ impl Shell {
                     .map(PathBuf::from)
                     .or_else(dirs::home_dir)
                     .ok_or("cd: HOME not set")?;
-                std::env::set_current_dir(&path)
-                    .map_err(|e| format!("cd: {}: {e}", path.display()))?;
+                self.visits.change(&path)?;
             }
+            "dirs" if c.args.is_empty() => self.visits.show(),
+            "jump" if c.args.len() == 1 => self.visits.jump(&c.args[0])?,
+            "dirs" | "jump" => return Err("usage: dirs | jump NUMBER|TEXT".into()),
             "exit" => {
                 let code = arg
                     .map(|v| v.parse())

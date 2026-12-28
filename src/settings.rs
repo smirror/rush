@@ -19,6 +19,7 @@ pub struct Settings {
     pub aliases: Aliases,
     pub env: Environment,
     pub suggest: bool,
+    pub git_prompt: bool,
     pub prompts: Option<(String, String)>,
 }
 
@@ -40,7 +41,7 @@ fn simple(text: &str) -> Result<Command, String> {
 pub fn directive(name: &str) -> bool {
     matches!(
         name,
-        "alias" | "unalias" | "export" | "unset" | "path" | "prompt" | "suggest"
+        "alias" | "unalias" | "export" | "unset" | "path" | "prompt" | "suggest" | "gitprompt"
     )
 }
 
@@ -83,6 +84,13 @@ impl Settings {
     pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {
         let args = cmd.args.as_slice();
         match cmd.program.as_str() {
+            "gitprompt" => {
+                self.git_prompt = match args {
+                    [value] if value == "on" => true,
+                    [value] if value == "off" => false,
+                    _ => return Err("usage: gitprompt on|off".into()),
+                }
+            }
             "suggest" => {
                 self.suggest = match args {
                     [value] if value == "on" => true,
