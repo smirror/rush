@@ -72,6 +72,26 @@ def exercise(run, home, kitty, fd, iterm):
             assert b'\x1b]1337;File=inline=1;' in output and b':' + encoded.encode() + b'\x07' in output
         else:
             assert b"\x1b" not in output and encoded.encode() not in output, output
+    for pct, cols in [(50, 8), (150, 24)]:
+        output = run(f'view disk {pct}')
+        if iterm:
+            assert f'width={cols};'.encode() in output
+        elif kitty:
+            assert f'c={cols},'.encode() in output
+        else:
+            assert b'[text only]' in output and b'\x1b' not in output
+    side = run('view --side disk clip')
+    if kitty or iterm:
+        assert b'disk: 1x1 | clip: 1x1' in side
+    else:
+        assert side.count(b'PNG 1x1') == 2 and b'L: disk' in side and b'R: clip' in side
+    assert (b'[text only]' in side) == (not kitty and not iterm)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 30, 0, 0))
+    narrow = run('view --side disk clip')
+    assert b'[text only]' in narrow and b'R: clip' in narrow and b'\x1b' not in narrow
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 160, 0, 0))
+    run('view disk 201', ok=False)
+    run('view --side disk log', ok=False)
     run("image disk --base64 !!!", ok=False)
     run("image disk log", ok=False)
     assert b"identical" in run("compare clip disk")

@@ -73,6 +73,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "flow",
     "table",
     "session",
+    "view",
 ];
 
 #[derive(Copy, Clone)]
@@ -388,6 +389,7 @@ impl Stage {
             "highlight" => "構文強調の設定".into(),
             "reload" => "現在の設定を .rushrc で置き換え".into(),
             "table" => "固定結果を表で表示".into(),
+            "view" => "PNG の拡縮・横並び表示".into(),
             "session" if args.first().is_some_and(|s| s == "save") => {
                 "全固定結果をファイルに保存".into()
             }

@@ -3,6 +3,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod clipboard;
 mod session;
 mod table;
+mod view;
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -80,6 +81,7 @@ impl Workspace {
                 self.restore(path.as_ref())
             }
             ("session", _) => Err("usage: session save|restore PATH（直接指定）".into()),
+            ("view", args) => self.view(args),
             ("pins", []) => {
                 for (key, data) in &self.pins {
                     println!("{key}: {} bytes", data.len());
@@ -291,26 +293,33 @@ fn png_size(data: &[u8]) -> Option<(u32, u32)> {
 
 fn show_png(data: &[u8], width: u32, height: u32) {
     println!("PNG {width}x{height}");
-    if !io::stdout().is_terminal()
-        || env::var("TERM").as_deref() == Ok("dumb")
-        || env::var_os("TMUX").is_some()
-        || env::var_os("STY").is_some()
-        || data.len() > MAX_INLINE
-        || width > 4096
-        || height > 4096
-    {
-        return;
+    draw(data, width, height, 100);
+}
+
+fn supports_images() -> bool {
+    io::stdout().is_terminal()
+        && env::var("TERM").as_deref() != Ok("dumb")
+        && env::var_os("TMUX").is_none()
+        && env::var_os("STY").is_none()
+        && (env::var("TERM_PROGRAM").as_deref() == Ok("iTerm.app")
+            || env::var("TERM").as_deref() == Ok("xterm-kitty"))
+}
+
+fn draw(data: &[u8], width: u32, height: u32, pct: u32) -> bool {
+    if !supports_images() || data.len() > MAX_INLINE || width > 4096 || height > 4096 {
+        return false;
     }
-    // 端末のセルの高さを幅の約 2 倍とみなし、32 列 × 8 行に収める。
-    let cols = (16 * width / height).clamp(1, 32);
-    let rows = (16 * height / width).clamp(1, 8);
+    let cols = ((16 * width / height).clamp(1, 32) * pct / 100).clamp(1, columns().max(1) as u32);
+    let rows = ((16 * height / width).clamp(1, 8) * pct / 100)
+        .max(1)
+        .min((cols * height / (2 * width)).max(1));
     let encoded = STANDARD.encode(data);
     if env::var("TERM_PROGRAM").as_deref() == Ok("iTerm.app") {
         println!("\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio=1:{encoded}\x07",data.len());
-        return;
+        return true;
     }
     if env::var("TERM").as_deref() != Ok("xterm-kitty") {
-        return;
+        return false;
     }
     let mut remaining = encoded.as_str();
     let params = format!("a=T,f=100,c={cols},r={rows},");
@@ -324,6 +333,7 @@ fn show_png(data: &[u8], width: u32, height: u32) {
         remaining = rest;
     }
     println!();
+    true
 }
 
 #[cfg(test)]

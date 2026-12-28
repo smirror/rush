@@ -20,10 +20,10 @@ def run(*args):
     return subprocess.run(args, check=True, text=True, capture_output=True, timeout=15).stdout.strip()
 
 
-def png():
+def png(single=None):
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', binascii.crc32(kind + data))
-    row = b'\0' + bytes((246, 24, 175))*48 + bytes((24, 222, 90))*48
+    row = b'\0' + bytes(single or (246, 24, 175))*48 + bytes(single or (24, 222, 90))*48
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 96, 48, 8, 2, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(row*48)) + chunk(b'IEND', b''))
 
@@ -53,8 +53,8 @@ def marked_window(marker):
     return json.loads(run('osascript', '-l', 'JavaScript', '-e', script))
 
 
-def verify(root, iterm):
-    marker = root.name + ('-inline' if iterm else '-text')
+def verify(root, iterm, *, case=None, size=164, inspect=None):
+    marker = root.name + ('-' + case if case else ('-inline' if iterm else '-text'))
     launcher = root / (marker + '.command')
     fifo = root / (marker + '.ready')
     done = root / (marker + '.done')
@@ -66,6 +66,7 @@ def verify(root, iterm):
 cd {home} || exit 1
 export HOME={home} TMPDIR={home}
 printf '\\033]0;{marker}\\007'
+{'unset TERM_PROGRAM; export TERM=xterm-256color' if case=='fallback' else ''}
 {binary} view.rush || exit 2
 printf 'ready\\n' > {shlex.quote(str(fifo))}
 i=0
@@ -92,7 +93,7 @@ done
         if not select.select([fd], [], [], 10)[0] or os.read(fd, 16) != b'ready\n':
             raise TimeoutError('test command did not signal readiness')
         time.sleep(0.6)  # let the window server present the static frame
-        if iterm:
+        if iterm and size:
             # iTerm2 may ask before displaying an inline file. Authorize only this
             # fixture, and never change the user's remembered policy.
             run('osascript', '-e', f'tell application id "{app}"',
@@ -100,7 +101,7 @@ done
                 '-e', f'if (contents of current session of window id {window} does not contain "RUSH FRAME") then error "not test"',
                 '-e', 'end tell', '-e', 'tell application "System Events" to tell process "iTerm2"',
                 '-e', 'if exists sheet 1 of window 1 then', '-e', 'tell sheet 1 of window 1',
-                '-e', 'if (value of static text 1 is "ターミナル起動の表示を許可しますか?") and (value of static text 2 contains "164 byte") and (value of checkbox 1 = 0) then click button "はい"',
+                '-e', f'if (value of static text 1 is "ターミナル起動の表示を許可しますか?") and ((value of static text 2 contains "{size} byte") or (value of static text 2 contains "{size:,} byte")) and (value of checkbox 1 = 0) then click button "はい"',
                 '-e', 'end tell', '-e', 'end if', '-e', 'end tell')
             time.sleep(0.55)
         matching = marked_window(marker)
@@ -113,6 +114,8 @@ done
             raise RuntimeError('window identity mismatch')
         shot = root / f'{marker}.png'
         run('screencapture', '-x', '-o', '-l', str(window), shot)
+        if inspect is not None:
+            return inspect(shot)
         text = run('tesseract', shot, 'stdout', '--psm', '6')
         if '96x48' not in text or 'FINISHED' not in text:
             text += '\n' + run('tesseract', shot, 'stdout', '--psm', '11')
@@ -123,8 +126,17 @@ done
         assert min(counts)>500 if iterm else max(counts)<500
     finally:
         os.close(fd)
+        # Avoid iTerm2's transient warning for a session that exits immediately.
+        if iterm and case:
+            time.sleep(6)
         done.touch()
         time.sleep(0.55)
+        if iterm and window and case and marked_window(marker)==[window]:
+            run('osascript', '-e', 'with timeout of 4 seconds', '-e', f'tell application id "{app}"',
+                '-e', f'if exists window id {window} then', '-e', f'set w to window id {window}',
+                '-e', f'if (name of w contains "{marker}") and (contents of current session of w contains "FINISHED") and (count of tabs of w is 1) and (count of sessions of current tab of w is 1) then close w',
+                '-e', 'end if', '-e', 'end tell', '-e', 'end timeout')
+            time.sleep(2)
         if terminal_pid and marked_window(marker)==[window]:
             run('osascript', '-e', f'tell application "System Events" to tell (first process whose unix id is {terminal_pid})',
                 '-e', f'click (first button of (first window whose name contains "{marker}") whose subrole is "AXCloseButton")',
