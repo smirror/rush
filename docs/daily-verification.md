@@ -2,7 +2,15 @@
 
 変更前は `08cd6d6`。以下の macOS の一括検証は `8fa4801`、arm64、rustc 1.99.1。ビルドと実行の確認を分けた。ユーザーの `~/.rushrc` とログインシェルは変更していない。
 
-## 監査指摘の修正後の再検証（`2ad40c2`）
+## 削除プレビュー修正後の最終検証（`36c169c`）
+
+監査で見つかった問題には、判断に必要な情報を落としていたという共通点があった。画像入力では引数の出所、補完ではマウントの別表記、削除の説明では別名を含むオプションの順序をそれぞれの処理で確認するようにした。
+
+- 修正前、`rm -i -rf target` の予測が「再帰削除（確認指定）」となり、新しい試験が失敗した。修正後は `Stage::removal` が左から順に評価する。[単体試験](../src/live.rs) `rm_confirmation_follows_expanded_option_order` で順序の反転、結合、同じ指定の繰り返し、長いオプション、別名、未知の値、`--` の境界を含む 16 例が合格。
+- [対話試験](../tests/live_pty.py)は隔離した `~/.rushrc` に `alias rm='rm -i'` と `alias remove='rm -rf'` を設定した。`rm -rf` と `rm -i -rf` は確認なし、`rm -rf -i` と `remove -i` は確認指定、未知の指定は不明となった。転送や次のパイプ段の説明も照合。Enter は送らず、PATH 上の代替コマンドの起動印なし、転送先の作成なし、対象の内容とモードに変化なし。
+- macOS で fmt、check、Clippy 合格。Rust は macOS **52 件**（22+4+11+7+8）、Linux **51 件**（21+4+11+7+8）。両 OS で debug / release ビルドと全 5 本の PTY、Linux で両版のスクリプトに合格。Linux の環境・隔離方法は下記と同じ。一時領域・コンテナの消失と Docker Desktop 停止を確認。性能は [修正後の再測定](daily-performance.md)、実端末の画素は [既測定の結果](workspace.md) を参照。
+
+## 画像入力・補完の修正後の再検証（`2ad40c2`）
 
 - `2a826de`：[パーサー](../src/parser.rs)で展開前の `image NAME --clipboard` を識別する。別名を適用する場合はこの印を消す。[専用ペーストボードの試験](../src/workspace/clipboard.rs) `only_explicit_clipboard_flag_reads` は、子プロセスの一時ディレクトリに `--clipboard` という PNG ファイルだけを用意する。`image test *`、`--clip*`、引用、変数、固定値、別名では同じ引数列でも読み取り関数の呼び出しが合計 0 回、明示指定で初めて 1 回になることを確認した。macOS では専用の `NSPasteboard`、Linux では代替関数で検査した。
 - `2ad40c2`：[補完の回帰試験](../src/completion.rs) `nonlocal_boundaries_are_deny_first` では模擬マウント表で `/Volumes/Share` の大文字・小文字違い、配下のローカル指定、Unicode の表記違いを拒否。`differently_cased_mount_and_symlink_do_not_enumerate` では実在する一時ディレクトリとリンクの両方で探索件数 0、拒否指定を外すと候補が出ることを確認した。実際の共有サーバーには接続していない。

@@ -57,3 +57,4 @@ Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力�
 - [x] `bbde884`：[sh 移行](migration.md)に空白区切りの転送と条件演算子を追加。変換前後のファイルも照合。
 - [x] `8fa4801` で Bash 5 の制御文字処理を修正。`d985351` を Linux aarch64 でビルドし、Rust 47 件と PTY 5 本、debug / release のスクリプト実行を確認した。
 - [x] `2a826de`・`2ad40c2`：クリップボードの明示指定と補完のマウント判定を修正。[再検証](daily-verification.md)で macOS 51 件、Linux 50 件、両 OS で各 PTY 5 本に合格。
+- [x] `36c169c`：[削除の確認指定](live.md)の優先順位を修正。最終検証は macOS 52 件、Linux 51 件、両 OS で各 PTY 5 本に合格。
