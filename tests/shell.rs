@@ -108,6 +108,17 @@ fn binary_pipeline_redirects_and_short_circuits() {
 }
 
 #[test]
+fn expands_only_executed_branches_after_the_previous_command() {
+    let dir = tempdir().unwrap();
+    let output=run(dir.path(),"true || echo $unset\nfalse && cat @file:absent\npin test printf sample && cat @file:test\n");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert!(output.stdout.ends_with(b"sample"));
+}
+
+#[test]
 fn resumes_after_empty_input_and_failures() {
     let dir = tempdir().unwrap();
     let output = run(

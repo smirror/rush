@@ -1,21 +1,17 @@
 use std::{fmt, iter::Peekable, str::Chars};
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Redirect {
-    Input(String),
-    Output {
-        path: String,
-        append: bool,
-        stderr: bool,
-    },
+pub enum Redirect<T = String> {
+    Input(T),
+    Output { path: T, append: bool, stderr: bool },
     MergeError,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Command {
-    pub program: String,
-    pub args: Vec<String>,
-    pub redirects: Vec<Redirect>,
+pub struct Command<T = String> {
+    pub program: T,
+    pub args: Vec<T>,
+    pub redirects: Vec<Redirect<T>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -27,17 +23,76 @@ pub enum Gate {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Pipeline {
+pub struct Pipeline<T = String> {
     pub gate: Gate,
-    pub commands: Vec<Command>,
+    pub commands: Vec<Command<T>>,
     pub background: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Word {
+    value: String,
+    literal: bool,
+}
+
+// 構文は行全体を先に検証し、値の展開は短絡判定を通過した段だけで行う。
+impl Pipeline<Word> {
+    pub fn resolve(
+        self,
+        mut expand: impl FnMut(String) -> Result<String, String>,
+    ) -> Result<Pipeline, String> {
+        let mut resolve = |w: Word| {
+            if w.literal {
+                Ok(w.value)
+            } else {
+                expand(w.value)
+            }
+        };
+        let mut commands = Vec::with_capacity(self.commands.len());
+        for cmd in self.commands {
+            let program = resolve(cmd.program)?;
+            if program.is_empty() {
+                return Err("コマンド名が空です".into());
+            }
+            let args = cmd
+                .args
+                .into_iter()
+                .map(&mut resolve)
+                .collect::<Result<_, _>>()?;
+            let mut redirects = Vec::new();
+            for r in cmd.redirects {
+                redirects.push(match r {
+                    Redirect::Input(path) => Redirect::Input(resolve(path)?),
+                    Redirect::Output {
+                        path,
+                        append,
+                        stderr,
+                    } => Redirect::Output {
+                        path: resolve(path)?,
+                        append,
+                        stderr,
+                    },
+                    Redirect::MergeError => Redirect::MergeError,
+                });
+            }
+            commands.push(Command {
+                program,
+                args,
+                redirects,
+            });
+        }
+        Ok(Pipeline {
+            commands,
+            gate: self.gate,
+            background: self.background,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParseError {
     Incomplete(&'static str),
     Invalid(&'static str),
-    Expansion(String),
 }
 
 impl fmt::Display for ParseError {
@@ -45,7 +100,6 @@ impl fmt::Display for ParseError {
         match self {
             Self::Incomplete(reason) => write!(f, "入力が未完成です: {reason}"),
             Self::Invalid(reason) => write!(f, "構文エラー: {reason}"),
-            Self::Expansion(reason) => f.write_str(reason),
         }
     }
 }
@@ -60,10 +114,7 @@ fn delimiter(ch: char) -> bool {
 }
 
 /// 隣接する引用部分も一つの引数。展開結果を構文として再解釈しない。
-fn word(
-    input: &mut Input,
-    expand: &mut impl FnMut(&str) -> Result<String, String>,
-) -> Result<String, ParseError> {
+fn word(input: &mut Input) -> Result<Word, ParseError> {
     let mut value = String::new();
     let mut quote = None;
     let mut literal = false;
@@ -94,18 +145,10 @@ fn word(
     if quote.is_some() {
         return Err(ParseError::Incomplete("引用符が閉じていません"));
     }
-    if literal {
-        Ok(value)
-    } else {
-        expand(&value).map_err(ParseError::Expansion)
-    }
+    Ok(Word { value, literal })
 }
 
-fn redirect(
-    input: &mut Input,
-    stderr: bool,
-    expand: &mut impl FnMut(&str) -> Result<String, String>,
-) -> Result<Redirect, ParseError> {
+fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseError> {
     if stderr {
         input.next();
     }
@@ -123,8 +166,8 @@ fn redirect(
         Some(&c) if delimiter(c) => return Err(ParseError::Invalid("ファイル名が必要です")),
         _ => (),
     }
-    let path = word(input, expand)?;
-    if path.is_empty() {
+    let path = word(input)?;
+    if path.value.is_empty() {
         return Err(ParseError::Invalid("ファイル名が空です"));
     }
     Ok(if output {
@@ -139,10 +182,7 @@ fn redirect(
 }
 
 /// 行全体が有効な場合のみ実行計画を返す。
-pub fn parse(
-    line: &str,
-    mut expand: impl FnMut(&str) -> Result<String, String>,
-) -> Result<Vec<Pipeline>, ParseError> {
+pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
     use ParseError::{Incomplete, Invalid};
     if line.contains('\0') {
         return Err(Invalid("NUL 文字は使えません"));
@@ -150,7 +190,7 @@ pub fn parse(
     let mut input = line.chars().peekable();
     let mut plans = Vec::new();
     let mut pipeline = Pipeline::default();
-    let mut command = Command::default();
+    let mut command = Command::<Word>::default();
     loop {
         skip_space(&mut input);
         match input.peek().copied() {
@@ -158,17 +198,15 @@ pub fn parse(
             Some('<' | '>') | Some('2')
                 if matches!(input.peek(), Some('<' | '>')) || input.clone().nth(1) == Some('>') =>
             {
-                if command.program.is_empty() {
+                if command.program.value.is_empty() {
                     return Err(Invalid("コマンド名が必要です"));
                 }
                 let stderr = input.peek() == Some(&'2');
-                command
-                    .redirects
-                    .push(redirect(&mut input, stderr, &mut expand)?);
+                command.redirects.push(redirect(&mut input, stderr)?);
             }
             Some('|' | '&') | None => {
                 let op = input.next();
-                if command.program.is_empty() {
+                if command.program.value.is_empty() {
                     if op.is_some() {
                         return Err(Invalid("演算子の前にコマンドが必要です"));
                     }
@@ -199,9 +237,9 @@ pub fn parse(
                 };
             }
             Some(_) => {
-                let arg = word(&mut input, &mut expand)?;
-                if command.program.is_empty() {
-                    if arg.is_empty() {
+                let arg = word(&mut input)?;
+                if command.program.value.is_empty() {
+                    if arg.value.is_empty() {
                         return Err(Invalid("コマンド名が空です"));
                     }
                     command.program = arg;
@@ -218,7 +256,10 @@ pub fn parse(
 mod tests {
     use super::*;
     fn plan(line: &str) -> Result<Vec<Pipeline>, ParseError> {
-        parse(line, |w| Ok(w.to_owned()))
+        Ok(parse(line)?
+            .into_iter()
+            .map(|p| p.resolve(Ok).unwrap())
+            .collect())
     }
     #[test]
     fn empty_input_has_no_commands() {

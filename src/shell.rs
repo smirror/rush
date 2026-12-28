@@ -15,7 +15,6 @@ use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Write},
     path::PathBuf,
-    sync::Arc,
 };
 
 /// 実行エラー時にも端末をシェルへ戻す。
@@ -38,7 +37,7 @@ impl Drop for Terminal {
 }
 
 // @file: の一時ファイルは、停止・非同期実行中もジョブの回収まで保持する。
-type Inputs = Arc<Vec<tempfile::TempPath>>;
+type Inputs = Vec<tempfile::TempPath>;
 
 pub struct Shell {
     history: Option<PathBuf>,
@@ -153,8 +152,8 @@ impl Shell {
         Ok(())
     }
 
-    fn execute(&mut self, line: &str, plans: Vec<Pipeline>, inputs: Inputs) {
-        for plan in plans {
+    fn execute(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+        for plan in parser::parse(line).map_err(|e| e.to_string())? {
             if self.exit.is_some() {
                 break;
             }
@@ -163,7 +162,8 @@ impl Shell {
             {
                 continue;
             }
-            self.status = match self.pipeline(line, plan, &inputs) {
+            let (plan, inputs) = self.resolve(plan, vars)?;
+            self.status = match self.pipeline(line, plan, inputs) {
                 Ok(status) => status,
                 Err(e) => {
                     eprintln!("rush: {e}");
@@ -171,9 +171,10 @@ impl Shell {
                 }
             };
         }
+        Ok(self.status)
     }
 
-    fn pipeline(&mut self, line: &str, mut plan: Pipeline, inputs: &Inputs) -> Result<i32, String> {
+    fn pipeline(&mut self, line: &str, mut plan: Pipeline, inputs: Inputs) -> Result<i32, String> {
         let first = &mut plan.commands[0];
         if first.program == "pin" {
             if first.args.len() < 2 || plan.background {
@@ -237,7 +238,7 @@ impl Shell {
         let id = self.next_id;
         self.next_id += 1;
         eprintln!("[{id}] {} {}", job.pgid, job.label);
-        self.jobs.insert(id, (job, inputs.clone()));
+        self.jobs.insert(id, (job, inputs));
         Ok(if plan.background {
             0
         } else {
@@ -299,14 +300,18 @@ impl Shell {
         Ok(0)
     }
 
-    fn plans(&self, line: &str, vars: &Variables) -> Result<(Vec<Pipeline>, Inputs), String> {
+    fn resolve(
+        &self,
+        plan: Pipeline<parser::Word>,
+        vars: &Variables,
+    ) -> Result<(Pipeline, Inputs), String> {
         let mut inputs = Vec::new();
-        let plans = parser::parse(line, |word| {
+        let resolved = plan.resolve(|word| {
             if let Some(name) = word.strip_prefix('$') {
                 return vars.expand(name);
             }
             let Some(key) = word.strip_prefix('@') else {
-                return Ok(word.to_owned());
+                return Ok(word);
             };
             let name = key.strip_prefix("file:").unwrap_or(key);
             let data = self
@@ -326,9 +331,8 @@ impl Shell {
                 .to_owned();
             inputs.push(file.into_temp_path());
             Ok(path)
-        })
-        .map_err(|e| e.to_string())?;
-        Ok((plans, Arc::new(inputs)))
+        })?;
+        Ok((resolved, inputs))
     }
 
     fn collect(&self, capture: Capture, cancel: bool) -> Result<runtime::Output, String> {
@@ -342,9 +346,7 @@ impl Shell {
 
 impl Host for Shell {
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
-        let (plans, inputs) = self.plans(line, vars)?;
-        self.execute(line, plans, inputs);
-        Ok(self.status)
+        self.execute(line, vars)
     }
     fn capture(
         &mut self,
@@ -352,13 +354,14 @@ impl Host for Shell {
         vars: &Variables,
         _background: bool,
     ) -> Result<usize, String> {
-        let (pipelines, inputs) = self.plans(line, vars)?;
-        let [plan] = pipelines.as_slice() else {
+        let pipelines = parser::parse(line).map_err(|e| e.to_string())?;
+        let Ok([plan]) = <[_; 1]>::try_from(pipelines) else {
             return Err("式には単一のパイプラインが必要です".into());
         };
         if plan.background {
             return Err("式では & の代わりに spawn を使ってください".into());
         }
+        let (plan, inputs) = self.resolve(plan, vars)?;
         let capture = Capture::spawn(&plan.commands, line).map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
