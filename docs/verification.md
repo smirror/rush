@@ -2,7 +2,7 @@
 
 ## 公開範囲
 
-Phase 0 の 5 コミット（`382cb61..3cd8eef`）のみ通常 push した。以下はジョブ制御と FIFO の修正後に、取得先・送信先とリモートの実際の ref を再照合した記録。ローカルの追跡ブランチではなく Git と GitHub API の両方で照合した。この記録以降の変更は文書のみで、追加の push は行わない。
+Phase 0 の 5 コミット（`382cb61..3cd8eef`）のみ通常 push した。以下はジョブ制御と FIFO の修正後に、取得先・送信先とリモートの実際の ref を再照合した記録。ローカルの追跡ブランチではなく Git と GitHub API の両方で照合した。この記録以降のジョブ制御の修正も含め、追加の push は行っていない。
 
 ```console
 $ date -u +%FT%TZ
@@ -23,7 +23,16 @@ $ git rev-parse HEAD
 06e09fddef0fc410620f67ca41f3d2bb81ef1d8d
 ```
 
-## 回帰検証（macOS、`06e09fd`）
+端末の所有権と `wait` の修正後にも再照合した。
+
+```console
+$ git rev-parse HEAD
+eeb1083f8815051c0b02114d50c0c5feccf078f7
+$ git ls-remote origin refs/heads/main
+3cd8eef02767264e5b66377bbd1dc5413ab46784	refs/heads/main
+```
+
+## 回帰検証（macOS、`eeb1083`）
 
 `cargo fmt --all --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo test -q`、`cargo build --bins`、`cargo build --release --bins` はすべて終了コード 0。Rust テストは rush 15、rush-migrate 4、言語 11、移行比較 6、シェル 8 の計 44 件合格。性能測定は[測定記録](performance.md)を参照。
 
@@ -32,6 +41,8 @@ $ for f in tests/*_pty.py; do python3 -B "$f" || break; done
 PASS: & jobs wait reaping, Ctrl-Z bg fg Ctrl-C and terminal recovery
 PASS: foreground stdin before/after Ctrl-Z and fg, single and three stages
 PASS: FIFO reader &, spawn input/output, wait, cancel and prompt recovery
+PASS: Ctrl-C interrupts wait only; session, job and subsequent wait survive
+PASS: foreground script reads stdin; background and null-stdin preserve Bash tty
 PASS: same pipeline, let, function, if/for on PTY and in script
 live PTY: OK
 workspace: xterm-256color OK
@@ -42,5 +53,8 @@ workspace: xterm-kitty OK
 
 - `6c4d71f`：先頭の子自身が `exec` 前に端末を取得する。端末を読む単独コマンドと 3 段パイプの両方で、前面グループを検査し、1 行目の入力、Ctrl+Z、`jobs` の停止表示、`fg`、2 行目の入力、EOF、シェルへの復帰を確認した。
 - `06e09fd`：リダイレクト先を開く処理を子の専用入口に移した。隔離した FIFO で `cat < fifo > result &` と `let reader = spawn cat < fifo` のプロンプトが返った後に初めて書き手を起動し、結果を検査した。読み手のいない書き込み側の `spawn` と、接続待ち中の `cancel`（137）も確認した。
+
+- `eeb1083`（`interrupt_wait`）：修正前は `wait` 中に Ctrl+C を送ると PTY が EOF になった。修正後は FIFO を待つ単独・2 段の両方で、不明な ID の診断、割り込み後の失敗表示、セッション変数と同じ PID のジョブの存続を確認した。FIFO へ書き込んで再度 `wait` すると、出力が届き、ジョブ一覧から消えた。
+- `eeb1083`（`parent_ownership`）：ジョブ制御が有効な対話型 `/bin/bash` からスクリプトを起動した。前面では子が端末を読み、その後は親が入力できた。バックグラウンドでは標準入力が端末の場合と `/dev/null` の場合を試し、子の実行中も前面のプロセスグループが親のままであること、親の入力・子の待機と終了が正常なことを確認した。
 
 画像の検証は PTY 上でのデータと表示命令の確認であり、実端末エミュレーターでの描画の確認ではない。
