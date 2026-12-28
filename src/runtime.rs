@@ -11,10 +11,7 @@ use std::{
     collections::HashSet,
     fs::{File, OpenOptions},
     io::{self, PipeReader, PipeWriter, Read},
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::process::CommandExt,
-    },
+    os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command as Process, Stdio},
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -123,43 +120,88 @@ fn reap(pgid: Pid, last: Pid, progress: Monitor) {
     }
 }
 
-// 2>&1 はその時点の出力先を複製する。後からの > には追従しない。
-fn redirect(cmd: &Command, process: &mut Process, mut output: Option<OwnedFd>) -> io::Result<()> {
-    for r in &cmd.redirects {
-        match r {
-            Redirect::Input(path) => {
-                process.stdin(File::open(path)?);
-            }
-            Redirect::Output {
-                path,
-                append,
-                stderr,
-            } => {
-                let file = OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .append(*append)
-                    .truncate(!append)
-                    .open(path)?;
-                if *stderr {
-                    process.stderr(file);
-                } else {
-                    output = Some(file.into());
+// FIFO の open は相手が来るまで待つ。親での open も、spawn が exec を
+// 待つ pre_exec 内の open も避ける。転送のある段だけ同じ実行ファイルの
+// 専用入口を経由し、子が転送を適用してから同じ PID で目的のコマンドに移る。
+pub const STAGE: &str = "--rush-internal-stage";
+
+fn process(cmd: &Command) -> io::Result<Process> {
+    let mut p = if cmd.redirects.is_empty() {
+        Process::new(&cmd.program)
+    } else {
+        let mut helper = Process::new(std::env::current_exe()?);
+        helper.arg(STAGE);
+        for redirect in &cmd.redirects {
+            match redirect {
+                Redirect::Input(path) => helper.arg("<").arg(path),
+                Redirect::Output {
+                    path,
+                    append,
+                    stderr,
+                } => {
+                    let op = match (stderr, append) {
+                        (false, false) => ">",
+                        (false, true) => ">>",
+                        (true, false) => "2>",
+                        (true, true) => "2>>",
+                    };
+                    helper.arg(op).arg(path)
                 }
-            }
-            Redirect::MergeError => {
-                let fd = match &output {
-                    Some(fd) => fd.try_clone()?,
-                    None => io::stdout().as_fd().try_clone_to_owned()?,
-                };
-                process.stderr(fd);
-            }
+                Redirect::MergeError => helper.arg("2>&1"),
+            };
         }
+        helper.arg("--").arg(&cmd.program);
+        helper
+    };
+    p.args(&cmd.args);
+    Ok(p)
+}
+
+/// 展開済みの argv のみを扱い、入力行やパスをシェル構文として再解析しない。
+pub fn exec_stage(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> io::Result<std::process::ExitCode> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid stage arguments");
+    loop {
+        let op = args.next().ok_or_else(invalid)?;
+        let op = op.to_str().ok_or_else(invalid)?;
+        if op == "--" {
+            break;
+        }
+        if op == "2>&1" {
+            nix::unistd::dup2(1, 2)?;
+            continue;
+        }
+        let path = args.next().ok_or_else(invalid)?;
+        let (file, fd) = match op {
+            "<" => (File::open(&path), 0),
+            ">" | ">>" | "2>" | "2>>" => {
+                let append = op.ends_with(">>");
+                (
+                    OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .append(append)
+                        .truncate(!append)
+                        .open(&path),
+                    if op.starts_with('2') { 2 } else { 1 },
+                )
+            }
+            _ => return Err(invalid()),
+        };
+        let file = file.map_err(|e| io::Error::new(e.kind(), format!("{path:?}: {e}")))?;
+        nix::unistd::dup2(file.as_raw_fd(), fd)?;
     }
-    if let Some(fd) = output {
-        process.stdout(fd);
-    }
-    Ok(())
+    let program = args.next().ok_or_else(invalid)?;
+    let error = Process::new(&program).args(args).exec();
+    eprintln!("rush: {program:?}: {error}");
+    Ok(std::process::ExitCode::from(
+        if error.kind() == io::ErrorKind::NotFound {
+            127
+        } else {
+            126
+        },
+    ))
 }
 
 fn stage(
@@ -171,9 +213,8 @@ fn stage(
     capture: Option<&(PipeWriter, PipeWriter)>,
     prepare: &impl Fn(&mut Process) -> io::Result<()>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
-    let mut p = Process::new(&cmd.program);
-    p.args(&cmd.args)
-        .process_group(group.map_or(0, Pid::as_raw));
+    let mut p = process(cmd)?;
+    p.process_group(group.map_or(0, Pid::as_raw));
     if let Some(reader) = input {
         p.stdin(reader);
     } else if background {
@@ -182,18 +223,16 @@ fn stage(
     if let Some((_, err)) = capture {
         p.stderr(err.try_clone()?);
     }
-    let (next, output) = if last {
-        (
-            None,
-            capture
-                .map(|(out, _)| out.as_fd().try_clone_to_owned())
-                .transpose()?,
-        )
+    let next = if last {
+        if let Some((out, _)) = capture {
+            p.stdout(out.try_clone()?);
+        }
+        None
     } else {
         let (r, w) = io::pipe()?;
-        (Some(r), Some(w.into()))
+        p.stdout(w);
+        Some(r)
     };
-    redirect(cmd, &mut p, output)?;
     if group.is_none() {
         prepare(&mut p)?;
     }

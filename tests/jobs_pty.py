@@ -102,6 +102,26 @@ def jobs(fd, command, until):
     print('PASS: & jobs wait reaping, Ctrl-Z bg fg Ctrl-C and terminal recovery')
 
 
+def fifos(fd, command, until):
+    # No writer exists until after the prompt returns. Each read has a deadline.
+    assert '[1]' in command('cat < fifo > result &')
+    command('printf background > fifo')
+    command('wait 1')
+    assert 'background' in command('cat result')
+    command('let reader = spawn cat < fifo')
+    command('printf async > fifo')
+    command('let data = await reader')
+    command('let text = data.text()')
+    assert 'async' in command('echo $text')
+    command('let blocked = spawn cat < fifo')
+    command('let stopped = cancel blocked')
+    assert '137' in command('echo $stopped.status')
+    command('let writer = spawn printf output > fifo')
+    assert 'output' in command('cat < fifo')
+    command('await writer')
+    print('PASS: FIFO reader &, spawn input/output, wait, cancel and prompt recovery')
+
+
 def readers(fd, command, until):
     # Fail if the very first user-space action sees a background process group.
     for number, suffix in enumerate(['', ' | cat | cat'], 1):
@@ -138,4 +158,6 @@ if __name__ == '__main__':
             "for line in sys.stdin: print('read:' + line.strip())\n"
         )
         session(home, readers)
+        os.mkfifo(Path(home)/'fifo')
+        session(home, fifos)
     assert not Path(home).exists()

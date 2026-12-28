@@ -10,7 +10,7 @@ default-run = "rush"
 dirs = "5.0.1"
 rustyline = "14.0.0"
 serde_json = "1"
-nix = { version = "0.28.0", features = ["process", "signal", "term"] }
+nix = { version = "0.28.0", features = ["fs", "process", "signal", "term"] }
 
 base64 = "0.22"
 tempfile = "3"
