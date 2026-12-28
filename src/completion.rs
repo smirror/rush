@@ -178,30 +178,36 @@ impl Search {
             {
                 continue;
             }
-            let Ok(mut meta) = fs::symlink_metadata(entry.path()) else {
+            // Use the directory record for ordinary files. file_type can fall
+            // back to lstat, so the mount boundary check must stay above it.
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if meta.is_symlink() {
-                let Some(target) = self.local_path(&entry.path(), 0) else {
+            let is_dir = if kind.is_symlink() || command {
+                let path = if kind.is_symlink() {
+                    let Some(target) = self.local_path(&entry.path(), 0) else {
+                        continue;
+                    };
+                    target
+                } else {
+                    entry.path()
+                };
+                let Ok(meta) = fs::symlink_metadata(path) else {
                     continue;
                 };
-                let Ok(resolved) = fs::symlink_metadata(target) else {
-                    continue;
-                };
-                meta = resolved;
-            }
-            if command {
-                if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+                if meta.is_symlink()
+                    || (command && (!meta.is_file() || meta.permissions().mode() & 0o111 == 0))
+                {
                     continue;
                 }
-            } else if dirs_only && !meta.is_dir() {
+                meta.is_dir()
+            } else {
+                kind.is_dir()
+            };
+            if dirs_only && !is_dir {
                 continue;
             }
-            results.insert(if meta.is_dir() {
-                format!("{name}/")
-            } else {
-                name
-            });
+            results.insert(if is_dir { format!("{name}/") } else { name });
         }
     }
 }
@@ -282,6 +288,29 @@ mod tests {
             ..search
         }
         .allowed(Path::new("/")));
+    }
+
+    #[test]
+    fn directory_records_respect_the_budget_and_candidate_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        for i in 0..105 {
+            fs::write(base.join(format!("x{i}")), b"").unwrap();
+        }
+        let mut search = Search {
+            mounts: vec![("/".into(), true)],
+            start: Instant::now(),
+            remaining: 3,
+        };
+        for (limit, expected) in [(3, 3), (200, 100)] {
+            search.remaining = limit;
+            search.start = Instant::now();
+            let mut names = BTreeSet::new();
+            search.list(&base, "x", false, false, &mut names);
+            assert_eq!(names.len(), expected);
+            assert_eq!(search.remaining, limit - expected);
+        }
+        assert_eq!(escape("a b|c"), r"a\ b\|c");
     }
 
     #[test]
