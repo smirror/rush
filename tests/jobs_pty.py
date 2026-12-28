@@ -13,13 +13,19 @@ import termios
 import time
 
 
-def session(home, check):
-    binary = Path('target/debug/rush').resolve()
+RUSH = Path('target/debug/rush').resolve()
+
+
+def session(home, check, parent=False):
     pid, fd = os.forkpty()
     if not pid:
         os.chdir(home)
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 120, 0, 0))
-        os.execve(binary, ['rush'], dict(os.environ, TERM='xterm-256color', HOME=home))
+        env = dict(os.environ, TERM='xterm-256color', HOME=home, PS1='parent%> ',
+                   RUSH_BINARY=str(RUSH), PROMPT_COMMAND='')
+        if parent:
+            os.execve('/bin/bash', ['bash', '--noprofile', '--norc', '-i'], env)
+        os.execve(RUSH, ['rush'], env)
     pending = b''
 
     def until(token):
@@ -102,6 +108,49 @@ def jobs(fd, command, until):
     print('PASS: & jobs wait reaping, Ctrl-Z bg fg Ctrl-C and terminal recovery')
 
 
+def interrupt_wait(fd, command, until):
+    command("let saved = 'session-intact'")
+    for number, suffix in enumerate(['', ' | cat'], 1):
+        started = command(f'cat < fifo{suffix} &')
+        child = int(re.search(rf'\[{number}\] (\d+)', started)[1])
+        assert 'unknown job' in command('wait 99')
+        # jobs is a builtin: the shell owns the terminal throughout this line.
+        command(f'jobs && wait %{number}', False)
+        until(b'Running ' + str(child).encode())
+        os.write(fd, b'\x03')
+        assert '💀' in until(b'%> ').decode()
+        assert 'session-intact' in command('echo $saved')
+        assert f'[{number}] Running {child}' in command('jobs')
+        output = command('printf released > fifo') + command(f'wait {number}')
+        assert 'released' in output
+        assert 'fifo' not in command('jobs')
+    print('PASS: Ctrl-C interrupts wait only; session, job and subsequent wait survive')
+
+
+def parent_ownership(fd, command, until):
+    # Bash job control puts the script in a separate group, retaining its tty stdin
+    # unless redirected. The probe observes the owner via stderr even with null stdin.
+    command('set +H')  # no history expansion of $! in the interactive parent
+    owner = int(command('echo $$').splitlines()[0])
+    for mode, redirection in [('background', ''), ('unknown', ' < /dev/null')]:
+        command(f'"$RUSH_BINARY" owner.rush{redirection} &', False)
+        until(b'parent%> ')
+        report = until(b'probe-ready\r\n')
+        assert f'{mode}:{owner}:'.encode() in report, report
+        assert 'parent-input' in command('echo parent-input')
+        command('printf go > gate')
+        done = command('wait "$!" && echo parent-done')
+        assert 'parent-done' in done and 'Traceback' not in done, done
+    # With a matching foreground group, verify that a script can really read stdin.
+    command('"$RUSH_BINARY" owner.rush', False)
+    until(b'foreground:probe-ready\r\n')
+    os.write(fd, b'owned\r')
+    until(b'accepted:owned\r\n')
+    until(b'parent%> ')
+    assert 'parent-restored' in command('echo parent-restored')
+    print('PASS: foreground script reads stdin; background and null-stdin preserve Bash tty')
+
+
 def fifos(fd, command, until):
     # No writer exists until after the prompt returns. Each read has a deadline.
     assert '[1]' in command('cat < fifo > result &')
@@ -160,4 +209,22 @@ if __name__ == '__main__':
         session(home, readers)
         os.mkfifo(Path(home)/'fifo')
         session(home, fifos)
+        session(home, interrupt_wait)
+        os.mkfifo(Path(home) / 'gate')
+        (Path(home) / 'owner.rush').write_text(
+            f"let result = printf captured\n'{sys.executable}' -u owner.py\n"
+        )
+        (Path(home) / 'owner.py').write_text(
+            "import os\n"
+            "owner = os.tcgetpgrp(2)\n"
+            "if owner == os.getpgrp():\n"
+            "    print('foreground:probe-ready')\n"
+            "    print('accepted:' + input())\n"
+            "else:\n"
+            "    mode = 'background' if os.isatty(0) else 'unknown'\n"
+            "    print(f'{mode}:{owner}:probe-ready')\n"
+            "    assert open('gate').read() == 'go'\n"
+            "    assert os.tcgetpgrp(2) == owner\n"
+        )
+        session(home, parent_ownership, parent=True)
     assert not Path(home).exists()

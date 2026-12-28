@@ -65,6 +65,22 @@ impl Job {
             .state()
     }
 
+    /// シグナルハンドラから Condvar は操作できないため、中断可能な場合だけ
+    /// 待ち時間を区切る。子の状態変化は通常通り即座に通知される。
+    pub fn wait_interruptible(&self, interrupted: impl Fn() -> bool) -> Option<State> {
+        let (lock, ready) = &*self.progress;
+        let mut progress = lock.lock().unwrap();
+        while progress.state() == State::Running {
+            if interrupted() {
+                return None;
+            }
+            (progress, _) = ready
+                .wait_timeout(progress, Duration::from_millis(20))
+                .unwrap();
+        }
+        Some(progress.state())
+    }
+
     pub fn signal(&self, sig: Signal) -> Result<(), String> {
         let mut state = self.progress.0.lock().unwrap();
         if state.active.is_empty() {

@@ -8,7 +8,7 @@ use crate::{
 };
 use nix::{
     sys::signal::{signal, SigHandler, Signal},
-    unistd::{tcgetpgrp, tcsetpgrp, Pid},
+    unistd::{getpgrp, tcgetpgrp, tcsetpgrp, Pid},
 };
 use rustyline::{error::ReadlineError, history::DefaultHistory, Editor};
 use std::{
@@ -19,11 +19,25 @@ use std::{
         unix::process::CommandExt,
     },
     path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
 };
+
+// wait 中の SIGINT は子ではなく前面に残った対話シェルに届く。
+// ハンドラではロックを取らず、待機側で中断してジョブを残す。
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+extern "C" fn interrupt(_: i32) {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
 
 /// 実行エラー時にも端末をシェルへ戻す。
 struct Terminal(Option<Pid>);
 impl Terminal {
+    fn owner() -> Option<Pid> {
+        tcgetpgrp(io::stdin())
+            .ok()
+            .filter(|&pgid| pgid == getpgrp())
+    }
+
     // グループ先頭の子が exec 前に端末を取得する。親側で spawn 後に
     // 切り替えると、先に read に入った子が SIGTTIN で停止し得る。
     fn prepare(&self, command: &mut std::process::Command) -> io::Result<()> {
@@ -65,7 +79,8 @@ type Inputs = Vec<tempfile::TempPath>;
 
 pub struct Shell {
     history: Option<PathBuf>,
-    terminal: Option<Pid>,
+    controls_tty: bool,
+    interactive: bool,
     jobs: BTreeMap<usize, (Job, Inputs)>,
     next_id: usize,
     captures: BTreeMap<usize, (Capture, Inputs)>,
@@ -78,7 +93,8 @@ impl Shell {
     pub fn new(history: Option<PathBuf>) -> Self {
         Self {
             history,
-            terminal: tcgetpgrp(io::stdin()).ok(),
+            controls_tty: Terminal::owner().is_some(),
+            interactive: false,
             jobs: BTreeMap::new(),
             next_id: 1,
             captures: BTreeMap::new(),
@@ -89,9 +105,16 @@ impl Shell {
     }
 
     pub fn run(mut self, script: Option<&str>) -> Result<i32, DynError> {
-        // 子から端末を取り戻す際にシェル自身が停止しないようにする。
+        self.interactive = script.is_none() && io::stdin().is_terminal();
+        // SAFETY: この時点では単一スレッド。SIGINT ハンドラは atomic 操作のみ。
+        // 捕捉した SIGINT は exec で既定に戻り、前面のコマンドには通常通り届く。
         unsafe {
-            signal(Signal::SIGTTOU, SigHandler::SigIgn)?;
+            if self.controls_tty {
+                signal(Signal::SIGTTOU, SigHandler::SigIgn)?;
+            }
+            if self.interactive {
+                signal(Signal::SIGINT, SigHandler::Handler(interrupt))?;
+            }
         }
         let mut language = Language::default();
         if let Some(source) = script {
@@ -102,6 +125,15 @@ impl Shell {
         Ok(self.exit.unwrap_or(self.status))
     }
 
+    // 起動時と引き渡し直前の両方で所有権を確認。親の PGID は保存も復元もしない。
+    fn terminal(&self, foreground: bool) -> Terminal {
+        Terminal(if foreground && self.controls_tty {
+            Terminal::owner()
+        } else {
+            None
+        })
+    }
+
     fn evaluate(&mut self, language: &mut Language, source: &str) {
         self.status = language.eval(source, self).unwrap_or_else(|e| {
             eprintln!("rush: {e}");
@@ -110,7 +142,7 @@ impl Shell {
     }
 
     fn repl(&mut self, language: &mut Language) -> Result<(), DynError> {
-        let interactive = io::stdin().is_terminal();
+        let interactive = self.interactive;
         let history = self.history.take().filter(|_| interactive);
         let mut rl = Editor::<Live, DefaultHistory>::new()?;
         if interactive && std::env::var_os("RUSH_NO_PREVIEW").is_none() {
@@ -132,6 +164,7 @@ impl Shell {
                 (true, 0) => "rush 🙂 %> ",
                 (true, _) => "rush 💀 %> ",
             };
+            INTERRUPTED.store(false, Ordering::Relaxed);
             let line = match rl.readline(prompt) {
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => line,
@@ -240,7 +273,7 @@ impl Shell {
             }
             return self.builtin(&plan.commands[0]);
         }
-        let tty = Terminal(if plan.background { None } else { self.terminal });
+        let tty = self.terminal(!plan.background);
         let job = match runtime::launch(&plan.commands, line, plan.background, None, |cmd| {
             tty.prepare(cmd)
         }) {
@@ -306,7 +339,7 @@ impl Shell {
                     .jobs
                     .get(&id)
                     .ok_or_else(|| format!("{action}: unknown job {id}"))?;
-                let tty = Terminal(if action == "fg" { self.terminal } else { None });
+                let tty = self.terminal(action == "fg");
                 if action != "wait" && !matches!(job.state(), State::Done(_)) {
                     tty.give(job.pgid);
                     job.signal(Signal::SIGCONT)?;
@@ -314,7 +347,17 @@ impl Shell {
                 if action == "bg" {
                     return Ok(0);
                 }
-                if let State::Done(code) = job.wait() {
+                let state = if action == "wait" && self.interactive {
+                    let Some(state) =
+                        job.wait_interruptible(|| INTERRUPTED.swap(false, Ordering::Relaxed))
+                    else {
+                        return Ok(128 + Signal::SIGINT as i32);
+                    };
+                    state
+                } else {
+                    job.wait()
+                };
+                if let State::Done(code) = state {
                     self.jobs.remove(&id);
                     return Ok(code);
                 }
@@ -360,7 +403,7 @@ impl Shell {
     }
 
     fn collect(&self, capture: Capture, cancel: bool) -> Result<runtime::Output, String> {
-        let tty = Terminal(self.terminal);
+        let tty = self.terminal(!cancel);
         if !cancel && capture.job.state() == State::Running {
             tty.give(capture.job.pgid);
         }
