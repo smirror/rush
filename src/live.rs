@@ -1,0 +1,510 @@
+//! 入力中は現在の行と固定の候補だけを使う。実行用の解析・展開・I/O は行わない。
+use rustyline::{
+    completion::Completer,
+    highlight::Highlighter,
+    hint::{Hint, Hinter},
+    validate::Validator,
+    Context, Helper,
+};
+use std::time::{Duration, Instant};
+
+const MAX_BYTES: usize = 4096;
+const MAX_TOKENS: usize = 96;
+const MAX_CHARS: usize = 120;
+const LIMIT: &str = "上限超過のため省略";
+const COMMANDS: &[&str] = &[
+    "cat", "cd", "chmod", "curl", "exit", "fg", "jobs", "read", "rm",
+];
+const MODES: &[&str] = &["600", "644", "700", "755"];
+const PATH: &[&str] = &["./"];
+
+pub struct Live {
+    budget: Duration,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            budget: Duration::from_millis(5),
+        }
+    }
+}
+
+impl Helper for Live {}
+impl Highlighter for Live {}
+impl Validator for Live {}
+
+// String の Hint は右矢印で入力に挿入される。説明は表示するだけ。
+pub struct Explanation(String);
+
+impl Hint for Explanation {
+    fn display(&self) -> &str {
+        &self.0
+    }
+
+    fn completion(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl Hinter for Live {
+    type Hint = Explanation;
+
+    fn hint(&self, line: &str, _: usize, _: &Context<'_>) -> Option<Explanation> {
+        let start = Instant::now();
+        let text = match self.scan(line, false, start) {
+            Ok(edit) => edit.summary,
+            Err(Issue::Syntax(at, reason)) => {
+                let column = line[..at].chars().count() + 1;
+                format!("{column}文字目: {reason}")
+            }
+            Err(Issue::Limit) => LIMIT.into(),
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let mut hint = String::from("  [未実行] ");
+        if start.elapsed() >= self.budget {
+            hint.push_str(LIMIT);
+        } else if let Some((end, _)) = text.char_indices().nth(MAX_CHARS) {
+            hint.push_str(&text[..end]);
+            hint.push_str("…（部分表示）");
+        } else {
+            hint.push_str(&text);
+        }
+        Some(Explanation(hint))
+    }
+}
+
+impl Completer for Live {
+    type Candidate = &'static str;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _: &Context<'_>,
+    ) -> rustyline::Result<(usize, Vec<Self::Candidate>)> {
+        let start = Instant::now();
+        if line.len() > MAX_BYTES
+            || !line.is_char_boundary(pos)
+            || line[pos..].starts_with(|c| !boundary(c))
+        {
+            return Ok((pos, vec![]));
+        }
+        let Ok(edit) = self.scan(&line[..pos], true, start) else {
+            return Ok((pos, vec![]));
+        };
+        let choices = if edit.redirect.is_some() {
+            PATH
+        } else {
+            edit.stage.choices(edit.prefix)
+        };
+        let matches = choices
+            .iter()
+            .copied()
+            .filter(|s| s.starts_with(edit.prefix))
+            .collect();
+        Ok((pos - edit.prefix.len(), matches))
+    }
+}
+
+#[derive(Default)]
+struct Edit<'a> {
+    summary: String,
+    stage: Stage,
+    redirect: Option<(&'static str, usize)>,
+    prefix: &'a str,
+}
+
+#[derive(Default)]
+struct Stage {
+    words: Vec<String>,
+    redirects: String,
+}
+
+enum Issue {
+    Syntax(usize, &'static str), // UTF-8 バイト位置。表示時に文字位置へ変換する。
+    Limit,
+}
+
+impl Live {
+    // 1 回の呼び出しで完結させる。次の編集に持ち越す仕事も結果もない。
+    fn scan<'a>(&self, line: &'a str, tab: bool, start: Instant) -> Result<Edit<'a>, Issue> {
+        if line.len() > MAX_BYTES {
+            return Err(Issue::Limit);
+        }
+        if let Some(at) = line.find('\0') {
+            return Err(Issue::Syntax(at, "NUL 文字は使えません"));
+        }
+        let mut edit = Edit::default();
+        let mut rest = line;
+        let mut required = None;
+        let mut tokens = 0;
+        loop {
+            rest = rest.trim_start_matches([' ', '\t']);
+            if start.elapsed() >= self.budget {
+                return Err(Issue::Limit);
+            }
+            if rest.is_empty() {
+                break;
+            }
+            if tokens == MAX_TOKENS {
+                return Err(Issue::Limit);
+            }
+            tokens += 1;
+            let at = line.len() - rest.len();
+            let op = [
+                "2>&1", "2>>", "2>", ">>", ">", "<", "&&", "||", "|", "&", ";", "\n", "\r",
+            ]
+            .into_iter()
+            .find(|op| rest.starts_with(op) && (edit.redirect.is_none() || !op.starts_with('2')));
+            if let Some(op) = op {
+                if let Some((_, pos)) = edit.redirect {
+                    return Err(Issue::Syntax(pos, "リダイレクト先が必要です"));
+                }
+                if edit.stage.words.is_empty() {
+                    return Err(Issue::Syntax(at, "左側にコマンドが必要です"));
+                }
+                match op {
+                    ";" | "\n" | "\r" => return Err(Issue::Syntax(at, "未対応の区切りです")),
+                    "2>&1" => {
+                        if rest[op.len()..].starts_with(|c| !boundary(c)) {
+                            return Err(Issue::Syntax(at, "標準エラーの複製は 2>&1 のみです"));
+                        }
+                        edit.stage
+                            .redirects
+                            .push_str(" 2>&1（標準エラーを標準出力へ）");
+                    }
+                    "2>>" | "2>" | ">>" | ">" | "<" => edit.redirect = Some((op, at)),
+                    _ => {
+                        if op == "&" && !rest[1..].trim_matches([' ', '\t']).is_empty() {
+                            return Err(Issue::Syntax(at, "& は末尾に指定してください"));
+                        }
+                        if !tab {
+                            edit.summary.push_str(&edit.stage.explain());
+                            edit.summary.push_str(&format!(" {op} "));
+                        }
+                        edit.stage = Stage::default();
+                        required = (op != "&").then_some(at);
+                    }
+                }
+                rest = &rest[op.len()..];
+            } else {
+                let (value, tail) = word(rest, at)?;
+                if tab && tail.is_empty() {
+                    edit.prefix = rest;
+                    break;
+                }
+                if let Some((op, _)) = edit.redirect.take() {
+                    if value.is_empty() {
+                        return Err(Issue::Syntax(at, "ファイル名が空です"));
+                    }
+                    let effect = match op {
+                        "<" => "読取",
+                        ">>" | "2>>" => "追記",
+                        _ => "上書き",
+                    };
+                    edit.stage
+                        .redirects
+                        .push_str(&format!(" {op} {value:?}（{effect}）"));
+                } else {
+                    if edit.stage.words.is_empty() && value.is_empty() {
+                        return Err(Issue::Syntax(at, "コマンド名が空です"));
+                    }
+                    edit.stage.words.push(value);
+                    required = None;
+                }
+                rest = tail;
+            }
+        }
+        if !tab {
+            if let Some((_, pos)) = edit.redirect {
+                return Err(Issue::Syntax(pos, "リダイレクト先が必要です"));
+            }
+            if let Some(pos) = required {
+                return Err(Issue::Syntax(pos, "右側にコマンドが必要です"));
+            }
+            if !edit.stage.words.is_empty() {
+                edit.summary.push_str(&edit.stage.explain());
+            }
+        }
+        Ok(edit)
+    }
+}
+
+fn boundary(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '|' | '&' | ';' | '<' | '>' | '\n' | '\r')
+}
+
+// 未完成の単語では、閉じていない引用符または末尾の \ の位置を返す。
+fn word(input: &str, at: usize) -> Result<(String, &str), Issue> {
+    let mut chars = input.char_indices();
+    let mut value = String::new();
+    let mut quote = None;
+    while let Some((i, ch)) = chars.next() {
+        match (quote, ch) {
+            (None, c) if boundary(c) => return Ok((value, &input[i..])),
+            (None, '\'' | '"') => quote = Some((ch, at + i)),
+            (Some((q, _)), c) if q == c => quote = None,
+            (None | Some(('"', _)), '\\') => {
+                let (_, next) = chars
+                    .next()
+                    .ok_or(Issue::Syntax(at + i, "エスケープが未完成です"))?;
+                if quote.is_some() && !matches!(next, '"' | '\\') {
+                    value.push('\\');
+                }
+                value.push(next);
+            }
+            _ => value.push(ch),
+        }
+    }
+    if let Some((_, pos)) = quote {
+        return Err(Issue::Syntax(pos, "引用符が閉じていません"));
+    }
+    Ok((value, ""))
+}
+
+impl Stage {
+    fn operands(&self) -> (&[String], &[String]) {
+        let args = &self.words[1..];
+        let mut n = 0;
+        for arg in args {
+            if !arg.starts_with('-') || arg == "-" {
+                break;
+            }
+            n += 1;
+            if arg == "--" {
+                break;
+            }
+        }
+        args.split_at(n)
+    }
+
+    fn choices(&self, prefix: &str) -> &'static [&'static str] {
+        let Some(command) = self.words.first() else {
+            return COMMANDS;
+        };
+        let (flags, args) = self.operands();
+        let option = prefix.starts_with('-') && args.is_empty() && !flags.iter().any(|s| s == "--");
+        match command.as_str() {
+            "chmod" if option => &["-R", "--"],
+            "rm" if option => &["-i", "--"],
+            "chmod" if args.is_empty() => MODES,
+            "chmod" | "rm" | "cat" | "cd" => PATH,
+            _ => &[],
+        }
+    }
+
+    fn explain(&self) -> String {
+        let command = self.words[0].as_str();
+        let (flags, args) = self.operands();
+        let mut text = match command {
+            "rm" | "chmod" => {
+                let recursive = flags.iter().any(|s| {
+                    s == "--recursive"
+                        || (!s.starts_with("--")
+                            && (s.contains('R') || (command == "rm" && s.contains('r'))))
+                });
+                let scope = if recursive { "再帰" } else { "" };
+                let (action, targets) = match (command, args.split_first()) {
+                    ("rm", _) => ("削除".to_owned(), args),
+                    (_, Some((mode, paths))) => (permissions(mode), paths),
+                    (_, None) => ("権限（8進数）".to_owned(), args),
+                };
+                if targets.is_empty() {
+                    format!("{scope}{action} 対象: パスを指定")
+                } else {
+                    format!("{scope}{action} 対象: {targets:?}")
+                }
+            }
+            "curl" => "curl: 通信の可能性".into(),
+            "read" => "read: 標準入力待ちの可能性".into(),
+            "cat" => "cat: ファイル/標準入力を読み取り".into(),
+            "cd" => "cd: ディレクトリ変更".into(),
+            "jobs" => "jobs: ジョブ一覧".into(),
+            "fg" => "fg: ジョブを再開".into(),
+            "exit" => "exit: シェルを終了".into(),
+            _ => format!("{command:?}: 作用不明"),
+        };
+        text.push_str(&self.redirects);
+        text
+    }
+}
+
+fn permissions(mode: &str) -> String {
+    if !(3..=4).contains(&mode.len()) || !mode.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        return "権限: 8進数3〜4桁で説明可能".into();
+    }
+    let bits = u16::from_str_radix(mode, 8).unwrap();
+    let mut rwx = String::new();
+    for (shift, special) in [(6, 's'), (3, 's'), (0, 't')] {
+        let group = bits >> shift;
+        rwx.push(if group & 4 != 0 { 'r' } else { '-' });
+        rwx.push(if group & 2 != 0 { 'w' } else { '-' });
+        rwx.push(match (bits & (1 << (9 + shift / 3)) != 0, group & 1 != 0) {
+            (true, true) => special,
+            (true, false) => special.to_ascii_uppercase(),
+            (false, true) => 'x',
+            _ => '-',
+        });
+    }
+    format!("権限変更 {mode} → {rwx}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustyline::history::DefaultHistory;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn preview(line: &str) -> String {
+        let history = DefaultHistory::new();
+        let hint = Live::default()
+            .hint(line, line.len(), &Context::new(&history))
+            .unwrap();
+        assert_eq!(hint.completion(), None);
+        hint.display().to_owned()
+    }
+
+    #[test]
+    fn octal_modes_and_literal_targets() {
+        let chmod = preview("chmod -R 755 'src dir'");
+        assert!(chmod.contains("再帰権限変更 755 → rwxr-xr-x"));
+        assert!(chmod.contains("src dir"));
+        assert!(preview("chmod 0644 f").contains("rw-r--r--"));
+        assert!(preview("chmod 4755 f").contains("rwsr-xr-x"));
+        assert!(preview("chmod 1770 f").contains("rwxrwx--T"));
+        assert!(preview("chmod 888 f").contains("8進数"));
+        let rm = preview(r#"rm -rf -- -d 'a | b' c\>d >log"#);
+        assert!(
+            rm.contains(r#"再帰削除 対象: ["-d", "a | b", "c>d"]"#),
+            "{rm}"
+        );
+        assert!(rm.contains(r#"> "log"（上書き）"#));
+        assert!(!preview("rm 'a\x1b[2J\n'").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn keeps_stage_effects_and_redirect_order() {
+        let line = preview("curl x|mystery<input 2>>err|read >>out");
+        for part in [
+            "通信",
+            "作用不明",
+            "読取",
+            "err",
+            "標準入力待ち",
+            "out",
+            "追記",
+        ] {
+            assert!(line.contains(part), "{line}");
+        }
+        let order = preview("cat > out 2>&1 && read || rm f");
+        assert!(order.find("out").unwrap() < order.find("2>&1").unwrap());
+        assert!(order.contains("&& read") && order.contains("|| 削除"));
+    }
+
+    #[test]
+    fn unfinished_syntax_points_to_the_opening_character() {
+        for (line, message) in [
+            ("rm 犬 'x", "6文字目: 引用符"),
+            ("cat \\", "5文字目: エスケープ"),
+            ("cat | ", "5文字目: 右側"),
+            ("cat &&", "5文字目: 右側"),
+            ("cat ||", "5文字目: 右側"),
+            ("cat 2>> ", "5文字目: リダイレクト"),
+            ("cat > | rm", "5文字目: リダイレクト"),
+        ] {
+            assert!(preview(line).contains(message), "{line}");
+        }
+    }
+
+    #[test]
+    fn tab_uses_the_current_argument_type_and_byte_offset() {
+        let live = Live::default();
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        let tab = |s: &str| live.complete(s, s.len(), &ctx).unwrap();
+        assert_eq!(tab("猫|ch"), (4, vec!["chmod"]));
+        assert_eq!(tab("chmod -R 7"), (9, vec!["700", "755"]));
+        assert_eq!(tab("chmod 755 ."), (10, vec!["./"]));
+        assert_eq!(tab("rm -"), (3, vec!["-i", "--"]));
+        assert_eq!(tab("chmod >"), (7, vec!["./"]));
+        assert!(tab("mystery 7").1.is_empty());
+        assert!(tab("rm 'a|ch").1.is_empty());
+        assert!(live.complete("chmod", 2, &ctx).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn cancels_over_budget_work_and_marks_shortened_results() {
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        let expired = Live {
+            budget: Duration::ZERO,
+        };
+        assert!(expired
+            .hint("rm old", 6, &ctx)
+            .unwrap()
+            .display()
+            .contains(LIMIT));
+        assert!(expired.complete("ch", 2, &ctx).unwrap().1.is_empty());
+        for line in ["x".repeat(MAX_BYTES + 1), "a ".repeat(MAX_TOKENS + 1)] {
+            assert!(preview(&line).contains(LIMIT));
+            assert!(Live::default()
+                .complete(&line, line.len(), &ctx)
+                .unwrap()
+                .1
+                .is_empty());
+        }
+        let partial = preview(&format!("rm {} end", "猫".repeat(200)));
+        assert!(partial.ends_with("…（部分表示）"));
+        assert!(!partial.contains("end"));
+    }
+
+    #[test]
+    fn editing_replaces_or_clears_the_whole_hint() {
+        let live = Live::default();
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        assert!(live
+            .hint("rm old", 6, &ctx)
+            .unwrap()
+            .display()
+            .contains("old"));
+        let next = live.hint("rm new", 3, &ctx).unwrap();
+        assert!(next.display().contains("new") && !next.display().contains("old"));
+        assert!(live.hint("", 0, &ctx).is_none());
+    }
+
+    #[test]
+    fn typing_does_not_start_a_program_modify_targets_or_open_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name| dir.path().join(name);
+        let victim = path("victim");
+        fs::write(&victim, "untouched").unwrap();
+        let mode = fs::metadata(&victim).unwrap().permissions().mode();
+        let probe = path("probe");
+        fs::write(
+            &probe,
+            format!("#!/bin/sh\n: > '{}'\n", path("ran").display()),
+        )
+        .unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = victim.display();
+        for line in [
+            format!("rm -f '{file}'"),
+            format!("chmod 000 '{file}'"),
+            format!("'{}' | cat > '{file}'", probe.display()),
+            format!(
+                "curl x | read | '{}' >> '{}'",
+                probe.display(),
+                path("out").display()
+            ),
+        ] {
+            preview(&line);
+        }
+        assert!(!path("ran").exists() && !path("out").exists());
+        assert_eq!(fs::metadata(&victim).unwrap().permissions().mode(), mode);
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+    }
+}

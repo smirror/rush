@@ -1,5 +1,6 @@
 use crate::{
     helper::DynError,
+    live::Live,
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Job, State},
 };
@@ -7,7 +8,7 @@ use nix::{
     sys::signal::{signal, SigHandler, Signal},
     unistd::{tcgetpgrp, tcsetpgrp, Pid},
 };
-use rustyline::{error::ReadlineError, DefaultEditor};
+use rustyline::{error::ReadlineError, history::DefaultHistory, Editor};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal},
@@ -61,7 +62,10 @@ impl Shell {
         }
         let interactive = io::stdin().is_terminal();
         let history = self.history.take().filter(|_| interactive);
-        let mut rl = DefaultEditor::new()?;
+        let mut rl = Editor::<Live, DefaultHistory>::new()?;
+        if interactive && std::env::var_os("RUSH_NO_PREVIEW").is_none() {
+            rl.set_helper(Some(Live::default()));
+        }
         if let Some(path) = &history {
             match rl.load_history(path) {
                 Ok(()) => (),
