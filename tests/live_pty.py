@@ -15,7 +15,8 @@ def timeout(*_):
 
 def check(binary, home):
     # 実際の通信や削除を試さず、PATH からの起動だけでも検出する。
-    for name in ("chmod", "rm", "curl", "read", "mystery", "cat"):
+    (home / '.rushrc').write_text("alias la='ls -la'\nalias remove='rm -rf'\n")
+    for name in ("chmod", "rm", "curl", "read", "mystery", "cat", "ls", "grep", "gzip"):
         probe = home / name
         probe.write_text("#!/bin/sh\n: > ran\n")
         probe.chmod(0o700)
@@ -53,6 +54,13 @@ def check(binary, home):
             ("curl x|read|mystery >>out", '作用不明 >> "out"（追記）'),
             ("cat <fifo |", "右側にコマンドが必要です"),
             ("rm new", '削除 対象: ["new"]'),
+            ("ls", '一覧表示（現在のディレクトリ）'),
+            ("ls -la", '隠しファイルを含む・詳細'),
+            ("la", 'la → "ls": 一覧表示・隠しファイルを含む・詳細'),
+            ("remove victim", '再帰削除 対象: ["victim"]'),
+            ("ls | grep -in xyz", '[テキスト] 一致行を抽出・大小文字無視・行番号'),
+            ("gzip -c fifo | grep x", '[型注意: gzip → テキスト]'),
+            ("curl -o victim", '通信・ファイル書き込み'),
         ]:
             os.write(fd, b"\x15" + keys.encode())  # Ctrl+U で前の行を消す。
             expect(hint)

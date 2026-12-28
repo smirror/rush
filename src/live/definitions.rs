@@ -1,0 +1,192 @@
+//! 既知のコマンドの典型的な入出力。実行可否の判断には使わない。
+use super::Stage;
+use std::fmt::Write;
+
+pub(super) const COMMANDS: &[&str] = &[
+    "alias", "awk", "bg", "cat", "cd", "chmod", "compare", "cp", "curl", "cut", "date", "diff",
+    "du", "echo", "env", "exit", "export", "fg", "find", "git", "grep", "gunzip", "gzip", "head",
+    "image", "jobs", "jq", "kill", "less", "ls", "mkdir", "mv", "path", "pin", "pins", "printenv",
+    "printf", "ps", "pwd", "read", "recall", "rg", "rm", "rmdir", "sed", "sleep", "sort", "tail",
+    "tar", "tee", "touch", "tr", "unalias", "uniq", "unpin", "unset", "wait", "wc", "which",
+];
+
+#[derive(Copy, Clone)]
+pub(super) enum Stream {
+    Text,
+    Gzip,
+    Unknown,
+}
+
+impl Stage {
+    pub(super) fn flag(&self, c: char) -> bool {
+        self.operands()
+            .0
+            .iter()
+            .any(|f| !f.starts_with("--") && f.contains(c))
+    }
+    pub(super) fn output(&self) -> Stream {
+        if !self.redirects.is_empty() {
+            return Stream::Unknown;
+        }
+        match self.words[0].as_str() {
+            "ls" | "pwd" | "date" | "du" | "ps" | "wc" | "jq" | "grep" | "sort" | "uniq" => {
+                Stream::Text
+            }
+            "gzip"
+                if !self.flag('d')
+                    && !self.flag('t')
+                    && !self.flag('l')
+                    && (self.flag('c') || self.words.len() == 1) =>
+            {
+                Stream::Gzip
+            }
+            _ => Stream::Unknown,
+        }
+    }
+    pub(super) fn check(&self, upstream: Stream) -> &'static str {
+        if !self.redirects.is_empty() {
+            return "";
+        }
+        let (flags, args) = self.operands();
+        match (upstream, self.words[0].as_str()) {
+            (Stream::Gzip, "grep" | "rg" | "jq" | "sort" | "uniq") => "[型注意: gzip → テキスト] ",
+            (Stream::Text, "gunzip") if args.is_empty() => "[型注意: テキスト → gzip] ",
+            (Stream::Text, "gzip") if self.flag('d') && args.is_empty() => {
+                "[型注意: テキスト → gzip] "
+            }
+            (Stream::Gzip, "gunzip") if args.is_empty() => "[gzip] ",
+            (Stream::Text, "grep" | "rg" | "wc" | "sort" | "uniq")
+                if !flags.iter().any(|f| f == "--binary") =>
+            {
+                "[テキスト] "
+            }
+            _ => "",
+        }
+    }
+    pub(super) fn common(&self, command: &str) -> String {
+        let (flags, args) = self.operands();
+        let flag = |c| self.flag(c);
+        let mut msg = match command {
+            "ls" => {
+                let mut s = String::from("一覧表示");
+                if flag('a') || flag('A') || flags.iter().any(|v| v == "--all") {
+                    s.push_str("・隠しファイルを含む");
+                }
+                if flag('l') {
+                    s.push_str("・詳細");
+                }
+                if flag('R') {
+                    s.push_str("・再帰");
+                }
+                if flag('h') {
+                    s.push_str("・サイズ単位付き");
+                }
+                if args.is_empty() {
+                    s.push_str("（現在のディレクトリ）");
+                }
+                s
+            }
+            "grep" | "rg" => {
+                let mut s = String::from(if flag('v') {
+                    "不一致行を抽出"
+                } else {
+                    "一致行を抽出"
+                });
+                if flag('i') {
+                    s.push_str("・大小文字無視");
+                }
+                if flag('n') {
+                    s.push_str("・行番号");
+                }
+                if flag('r') || flag('R') {
+                    s.push_str("・再帰");
+                }
+                if flag('c') {
+                    s.push_str("・件数");
+                }
+                s
+            }
+            "curl" => {
+                let writes = self.words.iter().skip(1).any(|s| {
+                    s == "--output"
+                        || s.starts_with("--output=")
+                        || s == "--remote-name"
+                        || (s.starts_with('-') && !s.starts_with("--") && s.contains(['o', 'O']))
+                });
+                return if writes {
+                    "curl: 通信・ファイル書き込みの可能性"
+                } else {
+                    "curl: 通信の可能性"
+                }
+                .into();
+            }
+            "cat" => if flag('n') {
+                "cat: 行番号付きで読み取り"
+            } else {
+                "cat: ファイル/標準入力を読み取り"
+            }
+            .into(),
+            "mkdir" if flag('p') => "親を含めてディレクトリ作成".into(),
+            "mkdir" => "ディレクトリ作成".into(),
+            "rmdir" => "空ディレクトリ削除".into(),
+            "cp" if flag('r') || flag('R') => "再帰コピー・上書きの可能性".into(),
+            "cp" => "コピー・上書きの可能性".into(),
+            "mv" => "移動・上書きの可能性".into(),
+            "touch" => "作成または時刻変更".into(),
+            "tee" if flag('a') => "表示と追記".into(),
+            "tee" => "表示と上書き".into(),
+            "find" => return "検索・オプションにより実行/削除".into(),
+            "sed" if flag('i') => return "ファイルを直接編集".into(),
+            "sort" if flag('o') => "並べ替えて書き込み".into(),
+            "sort" if flag('r') => "逆順に並べ替え".into(),
+            "sort" => "並べ替え".into(),
+            "wc" if flag('l') => "行数を数える".into(),
+            "wc" => "行・単語・バイト数".into(),
+            "gzip" if flag('d') => "gzip 展開・ファイル変更の可能性".into(),
+            "gzip" if flag('c') || args.is_empty() => "gzip 圧縮出力".into(),
+            "gzip" => "gzip 圧縮・ファイル変更".into(),
+            "gunzip" => "gzip 展開".into(),
+            "head" => "先頭を読む".into(),
+            "tail" if flag('f') => "末尾を追跡・待機".into(),
+            "tail" => "末尾を読む".into(),
+            "pwd" => return "現在のディレクトリを表示".into(),
+            "echo" | "printf" => return "引数を出力".into(),
+            "cd" => "ディレクトリ変更".into(),
+            "ps" => "プロセス一覧".into(),
+            "kill" => "シグナルを送信".into(),
+            "sleep" => "指定時間待機".into(),
+            "less" => "対話表示".into(),
+            "date" => "日時の表示・設定".into(),
+            "du" => "容量を集計".into(),
+            "which" => "コマンドの場所を検索".into(),
+            "uniq" => "隣接する重複行を処理".into(),
+            "diff" => "差分表示".into(),
+            "jq" => return "JSON を処理".into(),
+            "awk" | "sed" | "tr" | "cut" => return "テキスト処理（式は未評価）".into(),
+            "env" | "printenv" => return "環境の表示またはコマンド実行".into(),
+            "alias" | "unalias" | "path" | "export" | "unset" => {
+                return "セッション設定を変更".into()
+            }
+            "git" => {
+                return match args.first().map(String::as_str) {
+                    Some("status" | "log" | "diff") => "Git の状態・履歴・差分を表示",
+                    Some("push" | "fetch" | "pull" | "clone") => "Git 通信・変更の可能性",
+                    _ => "Git 操作・変更の可能性",
+                }
+                .into()
+            }
+            "wait" => "ジョブを待機".into(),
+            "bg" => "バックグラウンド再開".into(),
+            "pin" => return "コマンドを実行して結果を固定".into(),
+            "pins" | "compare" | "recall" => "固定結果を表示".into(),
+            "unpin" => "固定を解除".into(),
+            "image" => return "画像入力・表示".into(),
+            "tar" => return "アーカイブ操作・書き込みの可能性".into(),
+            _ => return format!("{command:?}: 作用不明"),
+        };
+        if !args.is_empty() {
+            let _ = write!(msg, " {args:?}");
+        }
+        msg
+    }
+}

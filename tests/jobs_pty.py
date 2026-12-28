@@ -46,7 +46,11 @@ def session(home, check, parent=False):
 
     def command(line, prompt=True):
         os.write(fd, line.encode() + b'\r')
-        until(b'\r\n')  # discard redraws of the input line
+        # Hints may wrap across rows. Wait for the editor to leave paste mode,
+        # not the first newline or a prompt embedded in a partial repaint.
+        if not parent:
+            until(b'\x1b[?2004l')
+        until(b'\r\n')
         if prompt:
             return until(b'%> ').decode()
 

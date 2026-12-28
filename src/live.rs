@@ -13,9 +13,8 @@ const MAX_BYTES: usize = 4096;
 const MAX_TOKENS: usize = 96;
 const MAX_CHARS: usize = 120;
 const LIMIT: &str = "上限超過のため省略";
-const COMMANDS: &[&str] = &[
-    "cat", "cd", "chmod", "curl", "exit", "fg", "jobs", "read", "rm",
-];
+mod definitions;
+use definitions::{Stream, COMMANDS};
 const MODES: &[&str] = &["600", "644", "700", "755"];
 const PATH: &[&str] = &["./"];
 
@@ -97,9 +96,10 @@ impl Completer for Live {
         {
             return Ok((pos, vec![]));
         }
-        let Ok(edit) = self.scan(&line[..pos], true, start) else {
+        let Ok(mut edit) = self.scan(&line[..pos], true, start) else {
             return Ok((pos, vec![]));
         };
+        edit.stage.expand(&self.aliases);
         let choices = if edit.redirect.is_some() {
             PATH
         } else {
@@ -163,6 +163,17 @@ impl Live {
         self.path = Some(settings.env.get("PATH").unwrap_or_default());
         self.aliases.clone_from(&settings.aliases);
     }
+    fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
+        if let Some(alias) = edit.stage.expand(&self.aliases) {
+            edit.summary
+                .push_str(&format!("{alias} → {:?}: ", edit.stage.words[0]));
+        }
+        if let Some(input) = upstream {
+            edit.summary.push_str(edit.stage.check(input));
+        }
+        edit.summary.push_str(&edit.stage.explain());
+        edit.stage.output()
+    }
     // 1 回の呼び出しで完結させる。次の編集に持ち越す仕事も結果もない。
     fn scan<'a>(&self, line: &'a str, tab: bool, start: Instant) -> Result<Edit<'a>, Issue> {
         if line.len() > MAX_BYTES {
@@ -173,6 +184,7 @@ impl Live {
         }
         let mut edit = Edit::default();
         let mut rest = line;
+        let mut upstream = None;
         let mut required = None;
         let mut tokens = 0;
         loop {
@@ -216,7 +228,8 @@ impl Live {
                             return Err(Issue::Syntax(at, "& は末尾に指定してください"));
                         }
                         if !tab {
-                            edit.summary.push_str(&edit.stage.explain());
+                            let output = self.describe(&mut edit, upstream);
+                            upstream = (op == "|").then_some(output);
                             edit.summary.push_str(&format!(" {op} "));
                         }
                         edit.stage = Stage::default();
@@ -260,7 +273,7 @@ impl Live {
                 return Err(Issue::Syntax(pos, "右側にコマンドが必要です"));
             }
             if !edit.stage.words.is_empty() {
-                edit.summary.push_str(&edit.stage.explain());
+                self.describe(&mut edit, upstream);
             }
         }
         Ok(edit)
@@ -300,6 +313,10 @@ fn word(input: &str, at: usize) -> Result<(String, &str), Issue> {
 }
 
 impl Stage {
+    fn expand(&mut self, aliases: &Aliases) -> Option<String> {
+        let replacement = aliases.get(self.words.first()?)?;
+        self.words.splice(..1, replacement.iter().cloned()).next()
+    }
     fn operands(&self) -> (&[String], &[String]) {
         let args = &self.words[1..];
         let mut n = 0;
@@ -322,10 +339,14 @@ impl Stage {
         let (flags, args) = self.operands();
         let option = prefix.starts_with('-') && args.is_empty() && !flags.iter().any(|s| s == "--");
         match command.as_str() {
+            "ls" if option => &["-a", "-l", "-la", "-lh", "-R", "--"],
+            "grep" if option => &["-i", "-n", "-v", "-r", "-E", "--"],
+            "cat" if option => &["-n", "--"],
+            "curl" if option => &["--head", "--output", "--silent"],
             "chmod" if option => &["-R", "--"],
             "rm" if option => &["-i", "--"],
             "chmod" if args.is_empty() => MODES,
-            "chmod" | "rm" | "cat" | "cd" => PATH,
+            "chmod" | "rm" | "cat" | "cd" | "ls" | "cp" | "mv" => PATH,
             _ => &[],
         }
     }
@@ -342,7 +363,15 @@ impl Stage {
                 });
                 let scope = if recursive { "再帰" } else { "" };
                 let (action, targets) = match (command, args.split_first()) {
-                    ("rm", _) => ("削除".to_owned(), args),
+                    ("rm", _) => (
+                        if self.flag('i') {
+                            "削除（確認指定）"
+                        } else {
+                            "削除"
+                        }
+                        .to_owned(),
+                        args,
+                    ),
                     (_, Some((mode, paths))) => (permissions(mode), paths),
                     (_, None) => ("権限（8進数）".to_owned(), args),
                 };
@@ -352,14 +381,11 @@ impl Stage {
                     format!("{scope}{action} 対象: {targets:?}")
                 }
             }
-            "curl" => "curl: 通信の可能性".into(),
             "read" => "read: 標準入力待ちの可能性".into(),
-            "cat" => "cat: ファイル/標準入力を読み取り".into(),
-            "cd" => "cd: ディレクトリ変更".into(),
             "jobs" => "jobs: ジョブ一覧".into(),
             "fg" => "fg: ジョブを再開".into(),
             "exit" => "exit: シェルを終了".into(),
-            _ => format!("{command:?}: 作用不明"),
+            _ => self.common(command),
         };
         text.push_str(&self.redirects);
         text
@@ -417,6 +443,32 @@ mod tests {
         );
         assert!(rm.contains(r#"> "log"（上書き）"#));
         assert!(!preview("rm 'a\x1b[2J\n'").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn common_flags_and_pipe_types() {
+        for (line, expected) in [
+            ("ls", "一覧表示"),
+            ("ls -la", "隠しファイルを含む・詳細"),
+            ("grep -inv x", "不一致行を抽出・大小文字無視・行番号"),
+            ("cat -n", "行番号"),
+            ("curl -o file", "書き込み"),
+            ("ls | grep foo", "[テキスト]"),
+            ("gzip -c a | gunzip", "[gzip]"),
+            ("gzip -c file | grep x", "型注意"),
+            ("ls | gunzip", "型注意"),
+        ] {
+            assert!(preview(line).contains(expected), "{line}");
+        }
+        for line in [
+            "cat x | grep x",
+            "unknown | gunzip",
+            "ls && gunzip",
+            "ls > out | gunzip",
+        ] {
+            assert!(!preview(line).contains("型注意"));
+        }
+        assert!(!preview("ls '\x1b[2J'").chars().any(char::is_control));
     }
 
     #[test]
