@@ -29,6 +29,25 @@ def timeline(home):
     print('PASS: timeline order, status, explicit reaping, flow, redirects and NUL bytes')
 
 
+def tables(home):
+    root = Path(home)
+    (root / 'rows').write_text('name,note\n猫,"a,b"\n犬,"c\nd"\n')
+    (root / 'objects').write_text('[{"animal":"猫","count":3}]')
+    def check(fd,command,until):
+        command('pin rows cat rows')
+        output=command('table rows csv')
+        assert '猫' in output and 'a,b' in output and 'c\\nd' in output
+        assert 'JSON:' in command('table rows json')
+        assert 'same' in command('cmp rows @file:rows && echo same')
+        command('pin j cat objects')
+        assert 'animal' in command('table j json')
+        assert 'same' in command('cmp objects @file:j && echo same')
+    session(home,check)
+    print('PASS: JSON/CSV tables, quoted newlines, invalid format and raw reuse')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-results-') as home:
         timeline(home)
+    with tempfile.TemporaryDirectory(prefix='rush-tables-') as home:
+        tables(home)

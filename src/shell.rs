@@ -342,6 +342,7 @@ impl Shell {
                         | "compare"
                         | "unpin"
                         | "recall"
+                        | "table"
                         | "pins"
                         | "pin"
                 )

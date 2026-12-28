@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod clipboard;
+mod table;
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -66,6 +67,11 @@ impl Workspace {
         read: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Option<Result<(), String>> {
         Some(match (command.program.as_str(), command.args.as_slice()) {
+            ("table", [key, format]) => self
+                .lookup(key)
+                .and_then(|data| table::render(data, format, columns()))
+                .map(|text| print!("{text}")),
+            ("table", _) => Err("usage: table NAME json|csv".into()),
             ("pins", []) => {
                 for (key, data) in &self.pins {
                     println!("{key}: {} bytes", data.len());
