@@ -56,3 +56,4 @@ Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力�
 - [x] `917550f`：[結果の並列表示・PNG 取り込み](workspace.md)。専用ペーストボードとファイル・Base64 を比較し、iTerm2 と Apple Terminal で実際の表示を確認。
 - [x] `bbde884`：[sh 移行](migration.md)に空白区切りの転送と条件演算子を追加。変換前後のファイルも照合。
 - [x] `8fa4801` で Bash 5 の制御文字処理を修正。`d985351` を Linux aarch64 でビルドし、Rust 47 件と PTY 5 本、debug / release のスクリプト実行を確認した。
+- [x] `2a826de`・`2ad40c2`：クリップボードの明示指定と補完のマウント判定を修正。[再検証](daily-verification.md)で macOS 51 件、Linux 50 件、両 OS で各 PTY 5 本に合格。

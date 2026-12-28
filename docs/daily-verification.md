@@ -2,7 +2,14 @@
 
 変更前は `08cd6d6`。以下の macOS の一括検証は `8fa4801`、arm64、rustc 1.99.1。ビルドと実行の確認を分けた。ユーザーの `~/.rushrc` とログインシェルは変更していない。
 
-## macOS
+## 監査指摘の修正後の再検証（`2ad40c2`）
+
+- `2a826de`：[パーサー](../src/parser.rs)で展開前の `image NAME --clipboard` を識別する。別名を適用する場合はこの印を消す。[専用ペーストボードの試験](../src/workspace/clipboard.rs) `only_explicit_clipboard_flag_reads` は、子プロセスの一時ディレクトリに `--clipboard` という PNG ファイルだけを用意する。`image test *`、`--clip*`、引用、変数、固定値、別名では同じ引数列でも読み取り関数の呼び出しが合計 0 回、明示指定で初めて 1 回になることを確認した。macOS では専用の `NSPasteboard`、Linux では代替関数で検査した。
+- `2ad40c2`：[補完の回帰試験](../src/completion.rs) `nonlocal_boundaries_are_deny_first` では模擬マウント表で `/Volumes/Share` の大文字・小文字違い、配下のローカル指定、Unicode の表記違いを拒否。`differently_cased_mount_and_symlink_do_not_enumerate` では実在する一時ディレクトリとリンクの両方で探索件数 0、拒否指定を外すと候補が出ることを確認した。実際の共有サーバーには接続していない。
+- 下記と同じ検証手順で macOS は fmt、check、Clippy、Rust **51 件**（21+4+11+7+8）、Linux は Rust **50 件**（20+4+11+7+8）が合格。両 OS で debug / release ビルド、PTY 5 本、Linux で両版のスクリプトも合格。子プロセス内で同じテストを 1 件実行する分は二重計上していない。[最終の性能測定](daily-performance.md)は別途実施。実端末の画素は下記の測定を参照し、今回は再測定していない。
+- Linux の初回取得前に Docker Hub 公式 `rust:bookworm` と crates.io の不足依存を対象に許可を得た。再検証はローカルの同一イメージと再取得した `linux-raw-sys 0.12.1` を用い、アーカイブの検証後にネットワークなしで実施。一時領域と試験コンテナの消失、Docker Desktop の停止を確認した。
+
+## macOS（初回）
 
 ```sh
 cargo fmt --all --check
