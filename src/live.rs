@@ -230,10 +230,25 @@ impl Live {
     }
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
         let alias = edit.stage.expand(&self.aliases);
+        // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
+        // single additional expansion for the inner executable, not its args.
+        let pin = upstream.is_none() && edit.stage.words[0] == "pin" && edit.stage.words.len() >= 3;
+        let inner_alias = if pin {
+            edit.stage.words.drain(..2);
+            edit.stage.expand(&self.aliases)
+        } else {
+            None
+        };
         for warning in edit.stage.warnings() {
             edit.summary.push_str(warning);
         }
-        if let Some(alias) = alias {
+        if pin {
+            if let Some(alias) = &alias {
+                edit.summary.push_str(&format!("{alias} → "));
+            }
+            edit.summary.push_str("pin（結果を固定）: ");
+        }
+        if let Some(alias) = if pin { inner_alias } else { alias } {
             edit.summary
                 .push_str(&format!("{alias} → {:?}: ", edit.stage.words[0]));
         }
@@ -607,6 +622,29 @@ mod tests {
             assert!(!preview(line).contains("型注意"));
         }
         assert!(!preview("ls '\x1b[2J'").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn pin_describes_the_inner_stage_and_its_output() {
+        for (line, expected) in [
+            (
+                "pin result rm -rf target",
+                "[警告: 再帰削除] pin（結果を固定）: 再帰削除（確認なし指定）",
+            ),
+            ("pin result /bin/rm -rf -i target", "再帰削除（確認指定）"),
+            ("pin result ./rm -i -fr target", "再帰削除（確認なし指定）"),
+            ("pin r gzip -c input | jq .", "[型注意: gzip → JSON]"),
+            (
+                "pin r find . -delete >out",
+                "[警告: 検索結果を削除] [警告: 上書き]",
+            ),
+            ("pin r rm -i --unknown target", "確認動作は不明"),
+            ("pin r", "コマンドを実行して結果を固定"),
+        ] {
+            let text = preview(line);
+            assert!(text.contains(expected), "{line}: {text}");
+        }
+        assert!(!preview("pin rm echo -rf target").contains("再帰削除"));
     }
 
     #[test]

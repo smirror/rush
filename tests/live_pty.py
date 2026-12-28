@@ -15,7 +15,7 @@ def timeout(*_):
 
 def check(binary, home):
     # 実際の通信や削除を試さず、PATH からの起動だけでも検出する。
-    (home / '.rushrc').write_text("alias la='ls -la'\nalias remove='rm -rf'\nalias rm='rm -i'\n")
+    (home / '.rushrc').write_text("alias la='ls -la'\nalias remove='rm -rf'\nalias rm='rm -i'\nalias saveit='pin result'\n")
     for name in ("chmod", "rm", "curl", "read", "mystery", "cat", "ls", "grep", "gzip", "jq", "find", "git"):
         probe = home / name
         probe.write_text("#!/bin/sh\n: > ran\n")
@@ -53,6 +53,11 @@ def check(binary, home):
             ("rm -rf victim >victim", 'rm → "rm": 再帰削除（確認なし指定） 対象: ["victim"] > "victim"（上書き）'),
             ('/bin/rm -rf victim', '[警告: 再帰削除] 再帰削除（確認なし指定） 対象: ["victim"]'),
             ('./rm -ri victim', '[警告: 再帰削除] 再帰削除（確認指定） 対象: ["victim"]'),
+            ('pin result /bin/rm -rf victim', '[警告: 再帰削除] pin（結果を固定）: 再帰削除（確認なし指定） 対象: ["victim"]'),
+            ('pin result rm -rf victim', '[警告: 再帰削除] pin（結果を固定）: rm → "rm": 再帰削除（確認なし指定） 対象: ["victim"]'),
+            ('pin result remove -i victim', '[警告: 再帰削除] pin（結果を固定）: remove → "rm": 再帰削除（確認指定） 対象: ["victim"]'),
+            ('saveit remove -i victim', '[警告: 再帰削除] saveit → pin（結果を固定）: remove → "rm": 再帰削除（確認指定） 対象: ["victim"]'),
+            ('pin result gzip -c fifo | jq .', '[型注意: gzip → JSON]'),
             ("rm -i -rf victim", '再帰削除（確認なし指定） 対象: ["victim"]'),
             ("rm -rf -i victim", '再帰削除（確認指定） 対象: ["victim"]'),
             ("rm --unknown victim", '削除（確認動作は不明） 対象: ["victim"]'),
