@@ -1,4 +1,4 @@
-//! 限定した sh の構文だけを変換する。入力のコマンドは実行しない。
+//! 限定した sh / zsh の構文だけを変換する。入力のコマンドは実行しない。
 use std::{
     collections::HashSet,
     env, fs,
@@ -59,7 +59,10 @@ fn check_program(program: &str) -> Check<()> {
     match program {
         "eval" => Err("eval は実行時にコードを解釈します"),
         "pin" | "pins" | "compare" | "recall" | "unpin" | "image" | "path" | "suggest"
-        | "prompt" => Err("rush のワークスペース用コマンドと名前が衝突します"),
+        | "prompt" | "gitprompt" | "highlight" | "reload" | "dirs" | "jump" | "session"
+        | "timeline" | "flow" | "table" | "view" => {
+            Err("rush のワークスペース用コマンドと名前が衝突します")
+        }
         _ if program.starts_with('@') => Err("rush の固定結果の参照と衝突します"),
         "." | "source" => Err("source (.) による動的な読み込みには対応していません"),
         "if" | "then" | "elif" | "else" | "fi" | "for" | "while" | "until" | "do" | "done"
@@ -77,7 +80,7 @@ fn check_program(program: &str) -> Check<()> {
     }
 }
 
-fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<String> {
+fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>, zsh: bool) -> Check<String> {
     if line.contains(['\0', '\r']) {
         return Err("NUL または CR は使えません");
     }
@@ -86,7 +89,40 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
         return Ok(line.to_owned());
     }
     let indent = &line[..line.len() - input.len()];
+    let declaration = zsh && input.starts_with("typeset ");
+    if declaration {
+        input = input[8..].trim_start_matches([' ', '\t']);
+    }
     if let Some((name, rhs)) = input.split_once('=').filter(|(name, _)| identifier(name)) {
+        if zsh
+            && (matches!(
+                name,
+                "path"
+                    | "status"
+                    | "argv"
+                    | "reply"
+                    | "pipestatus"
+                    | "signals"
+                    | "commands"
+                    | "functions"
+                    | "options"
+                    | "fpath"
+                    | "cdpath"
+                    | "manpath"
+                    | "module_path"
+                    | "watch"
+                    | "mailpath"
+                    | "psvar"
+                    | "histchars"
+                    | "dirstack"
+                    | "userdirs"
+                    | "parameters"
+                    | "aliases"
+                    | "builtins"
+            ) || name.chars().any(|c| c.is_ascii_uppercase()))
+        {
+            return Err("zsh の特殊変数や大文字を含む名前は変換できません");
+        }
         if !rhs.starts_with(['\'', '"']) {
             return Err("代入の右辺は引用した文字列リテラルに限ります");
         }
@@ -109,7 +145,12 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
         return Ok(format!("{indent}let {name} = {value}"));
     }
 
+    if declaration {
+        return Err("typeset は引用された文字列の単一代入だけに対応しています");
+    }
     let mut result = indent.to_owned();
+    let mut zsh_redirect = false;
+    let mut zsh_pipe = false;
     let mut need_program = true;
     let mut need_path = false;
     while !input.is_empty() {
@@ -124,17 +165,34 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
             }
             need_program = matches!(token, "&&" | "||");
             need_path = !need_program && token != "2>&1";
+            if zsh {
+                if need_program {
+                    zsh_pipe = false;
+                    zsh_redirect = false;
+                } else if zsh_pipe || zsh_redirect {
+                    return Err("zsh の MULTIOS と複数転送は変換できません");
+                } else {
+                    zsh_redirect = true;
+                }
+            }
             result.push_str(token);
             input = &input[token.len()..];
         } else if let Some(rest) = input.strip_prefix('|') {
             if need_program || need_path || rest.starts_with('|') {
                 return Err("パイプの左側が未完成か、|| の前後に空白がありません");
             }
+            if zsh && zsh_redirect {
+                return Err("zsh の MULTIOS と複数転送は変換できません");
+            }
+            zsh_pipe = true;
             need_program = true;
             result.push('|');
             input = rest;
         } else {
             let (token, rest) = word(input)?;
+            if zsh && token.starts_with('=') {
+                return Err("zsh の = コマンド展開には対応していません");
+            }
             if need_path && matches!(token, "''" | "\"\"") {
                 return Err("リダイレクト先が空です");
             }
@@ -142,17 +200,60 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
             if need_program {
                 check_program(token)?;
                 need_program = false;
+                if zsh && token == "print" {
+                    let tail = rest
+                        .trim_start_matches([' ', '\t'])
+                        .strip_prefix("-r -- ")
+                        .ok_or("zsh print は print -r -- ARG だけに対応しています")?
+                        .trim_start_matches([' ', '\t']);
+                    let (_, after) = word(tail)?;
+                    let next = after.trim_start_matches([' ', '\t']);
+                    if !next.is_empty()
+                        && !matches!(
+                            next.split([' ', '\t']).next(),
+                            Some(">" | ">>" | "2>" | "2>>" | "|" | "&&" | "||")
+                        )
+                    {
+                        return Err("print -r -- の引数は 1 個にしてください");
+                    }
+                    result.push_str("/usr/bin/printf '%s\\n' ");
+                    input = tail;
+                    continue;
+                }
+                if zsh
+                    && !token.contains('/')
+                    && !matches!(
+                        token,
+                        "printf"
+                            | "cat"
+                            | "grep"
+                            | "true"
+                            | "false"
+                            | "wc"
+                            | "sort"
+                            | "uniq"
+                            | "tr"
+                            | "head"
+                            | "tail"
+                            | "touch"
+                    )
+                {
+                    return Err("未対応の zsh コマンドです");
+                }
                 result.push_str(token);
             } else if token.starts_with('"') && token.contains('$') {
                 let reference = &token[1..token.len() - 1];
                 let name = reference
-                    .strip_prefix('$')
+                    .strip_prefix("${")
+                    .and_then(|s| s.strip_suffix('}'))
+                    .or_else(|| reference.strip_prefix('$'))
                     .filter(|s| identifier(s))
                     .ok_or("展開は引数全体が \"$name\" の場合だけに対応しています")?;
                 if !names.contains(name) {
                     return Err("このスクリプトで代入されていない変数です");
                 }
-                result.push_str(reference);
+                result.push('$');
+                result.push_str(name);
             } else if token.starts_with('@') {
                 // rush の @NAME や @file:NAME と解釈されないようにする。
                 result.push_str(&format!("'{token}'"));
@@ -177,14 +278,21 @@ fn translate_line<'a>(line: &'a str, names: &mut HashSet<&'a str>) -> Check<Stri
 fn migrate(source: &str) -> Result<String, String> {
     let mut names = HashSet::new();
     let mut output = format!("{HEADER}\n");
+    let mut zsh = false;
     for (index, line) in source.split_terminator('\n').enumerate() {
         if index == 0 && line.starts_with("#!") {
-            if !matches!(line, "#!/bin/sh" | "#!/usr/bin/sh" | "#!/usr/bin/env sh") {
-                return Err("1: オプションなしの sh 以外の shebang には対応していません".into());
-            }
+            zsh = match line {
+                "#!/bin/sh" | "#!/usr/bin/sh" | "#!/usr/bin/env sh" => false,
+                "#!/bin/zsh" | "#!/usr/bin/zsh" | "#!/usr/bin/env zsh" => true,
+                _ => {
+                    return Err(
+                        "1: オプションなしの sh / zsh 以外の shebang には対応していません".into(),
+                    )
+                }
+            };
             continue;
         }
-        let translated = translate_line(line, &mut names)
+        let translated = translate_line(line, &mut names, zsh)
             .map_err(|reason| format!("{}: {reason}", index + 1))?;
         output.push_str(&translated);
         output.push('\n');

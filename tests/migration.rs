@@ -164,6 +164,95 @@ printf final | grep absent
 }
 
 #[test]
+fn braced_arguments_and_zsh_print_match_originals() {
+    for (exe, source) in [
+        (
+            "/bin/sh",
+            r#"#!/bin/sh
+name='two words'
+empty=''
+/usr/bin/printf '<%s>\000' "${name}" "${empty}" > result
+cat result
+/usr/bin/printf 'warning\n' 2>&1
+false
+"#,
+        ),
+        (
+            "/bin/zsh",
+            r#"#!/bin/zsh
+typeset name='two words'
+typeset empty=''
+print -r -- "${name}" > result
+print -r -- 'literal\t@pin' >> result
+print -r -- "${empty}" >> result
+/usr/bin/printf '<%s>\000' "${name}" "${empty}"
+cat result
+false
+"#,
+        ),
+    ] {
+        if exe == "/bin/zsh" && !Path::new(exe).exists() {
+            eprintln!("no /bin/zsh: differential zsh check requires macOS or zsh");
+            continue;
+        }
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        fs::write(a.path().join("source"), source).unwrap();
+        let emitted = run(a.path(), MIGRATE, &["--emit", "source"]);
+        assert!(emitted.status.success(), "{emitted:?}");
+        assert!(!a.path().join("result").exists());
+        fs::write(b.path().join("converted"), emitted.stdout).unwrap();
+        let original = run(
+            a.path(),
+            exe,
+            if exe == "/bin/zsh" {
+                &["-f", "source"]
+            } else {
+                &["source"]
+            },
+        );
+        let converted = run(b.path(), RUSH, &["converted"]);
+        assert_eq!(original.status.code(), Some(1));
+        assert_eq!(original.status.code(), converted.status.code());
+        assert_eq!(original.stdout, converted.stdout, "{exe}");
+        assert_eq!(original.stderr, converted.stderr, "{exe}");
+        assert_eq!(
+            fs::read(a.path().join("result")).unwrap(),
+            fs::read(b.path().join("result")).unwrap()
+        );
+    }
+}
+
+#[test]
+fn no_partial_zsh_translation_or_builtin_collision() {
+    let dir = tempdir().unwrap();
+    for line in [
+        "print -r -- a b",
+        "print -P %n",
+        "typeset path='x'",
+        "typeset -a a",
+        "cat >a >b",
+        "cat >out | cat",
+        "print -r -- $(touch bad)",
+        "session save file",
+        "view one 50",
+        "reload",
+    ] {
+        fs::write(
+            dir.path().join("input"),
+            format!("#!/bin/zsh\ntouch bad\n{line}\n"),
+        )
+        .unwrap();
+        let output = run(dir.path(), MIGRATE, &["--emit", "input"]);
+        assert_eq!(output.status.code(), Some(2), "{line}");
+        assert!(
+            output.stdout.is_empty() && String::from_utf8_lossy(&output.stderr).contains(":3:")
+        );
+        assert!(!dir.path().join("bad").exists());
+    }
+}
+
+#[test]
 fn unsupported_input_never_emits_partial_output() {
     let dir = tempdir().unwrap();
     for (line, reason) in [
