@@ -22,8 +22,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-// wait 中の SIGINT は子ではなく前面に残った対話シェルに届く。
-// ハンドラではロックを取らず、待機側で中断してジョブを残す。
+// 前面ジョブの SIGINT と、wait 中などに直接受けた SIGINT を評価単位で保持する。
+// 次のプロンプトまでは関数・ループ・条件実行のどこからでも中断を確認できる。
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn interrupt(_: i32) {
     INTERRUPTED.store(true, Ordering::Relaxed);
@@ -127,8 +127,12 @@ impl Shell {
         Ok(self.exit.unwrap_or(self.status))
     }
 
+    fn interrupted(&self) -> bool {
+        INTERRUPTED.load(Ordering::Relaxed)
+    }
+
     fn script_interrupted(&self) -> bool {
-        !self.interactive && INTERRUPTED.load(Ordering::Relaxed)
+        !self.interactive && self.interrupted()
     }
 
     fn mode(&self, background: bool) -> Mode {
@@ -151,10 +155,15 @@ impl Shell {
     }
 
     fn evaluate(&mut self, language: &mut Language, source: &str) {
-        self.status = language.eval(source, self).unwrap_or_else(|e| {
-            eprintln!("rush: {e}");
-            2
-        });
+        let result = language.eval(source, self);
+        self.status = if self.interrupted() {
+            128 + Signal::SIGINT as i32
+        } else {
+            result.unwrap_or_else(|e| {
+                eprintln!("rush: {e}");
+                2
+            })
+        };
     }
 
     fn repl(&mut self, language: &mut Language) -> Result<(), DynError> {
@@ -173,7 +182,7 @@ impl Shell {
         }
         let mut source = String::new();
         let mut depth: usize = 0;
-        while !self.exiting() {
+        while self.exit.is_none() && !self.script_interrupted() {
             let prompt = match (interactive, self.status) {
                 (false, _) => "",
                 _ if depth > 0 => "... ",
@@ -264,7 +273,7 @@ impl Shell {
             io::stderr()
                 .write_all(&output.stderr)
                 .map_err(|e| e.to_string())?;
-            if output.status == 0 {
+            if !self.interrupted() && output.status == 0 {
                 self.workspace.pin(&name, output.stdout)?;
             }
             return Ok(output.status);
@@ -312,6 +321,9 @@ impl Shell {
         };
         if !plan.background {
             if let State::Done(code) = job.wait() {
+                if job.interrupted() {
+                    INTERRUPTED.store(true, Ordering::Relaxed);
+                }
                 return Ok(code);
             }
         }
@@ -371,13 +383,7 @@ impl Shell {
                     return Ok(0);
                 }
                 let state = if action == "wait" || !self.interactive {
-                    let Some(state) = job.wait_interruptible(|| {
-                        if self.interactive {
-                            INTERRUPTED.swap(false, Ordering::Relaxed)
-                        } else {
-                            self.script_interrupted()
-                        }
-                    }) else {
+                    let Some(state) = job.wait_interruptible(|| self.interrupted()) else {
                         return Ok(128 + Signal::SIGINT as i32);
                     };
                     state
@@ -385,6 +391,9 @@ impl Shell {
                     job.wait()
                 };
                 if let State::Done(code) = state {
+                    if action == "fg" && job.interrupted() {
+                        INTERRUPTED.store(true, Ordering::Relaxed);
+                    }
                     self.jobs.remove(&id);
                     return Ok(code);
                 }
@@ -446,7 +455,11 @@ impl Shell {
         if !cancel && capture.job.state() == State::Running {
             tty.give(capture.job.pgid);
         }
-        capture.finish(cancel)
+        let output = capture.finish(cancel)?;
+        if output.interrupted && !cancel {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+        }
+        Ok(output)
     }
 }
 
@@ -484,7 +497,7 @@ impl Host for Shell {
         })
     }
     fn exiting(&self) -> bool {
-        self.exit.is_some() || self.script_interrupted()
+        self.exit.is_some() || self.interrupted()
     }
     fn set_status(&mut self, status: i32) {
         self.status = status;

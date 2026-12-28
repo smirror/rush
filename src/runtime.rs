@@ -29,6 +29,7 @@ struct Progress {
     active: HashSet<Pid>,
     stopped: HashSet<Pid>,
     status: i32,
+    interrupted: bool,
     finished: Option<Instant>,
 }
 impl Progress {
@@ -64,6 +65,11 @@ pub struct Job {
 impl Job {
     pub fn state(&self) -> State {
         self.progress.0.lock().unwrap().state()
+    }
+
+    // 最終段の終了コードとは独立に、いずれかの段が SIGINT で終了したかを残す。
+    pub fn interrupted(&self) -> bool {
+        self.progress.0.lock().unwrap().interrupted
     }
 
     pub fn wait(&self) -> State {
@@ -122,7 +128,10 @@ fn reap(pgid: Pid, last: Pid, progress: Monitor, mode: Mode) {
         let mut s = lock.lock().unwrap();
         let (pid, code) = match event {
             Ok(WaitStatus::Exited(pid, code)) => (pid, code),
-            Ok(WaitStatus::Signaled(pid, sig, _)) => (pid, 128 + sig as i32),
+            Ok(WaitStatus::Signaled(pid, sig, _)) => {
+                s.interrupted |= sig == Signal::SIGINT;
+                (pid, 128 + sig as i32)
+            }
             Ok(WaitStatus::Stopped(pid, _)) => {
                 s.stopped.insert(pid);
                 ready.notify_all();
@@ -331,6 +340,7 @@ pub fn launch(
             active: children.into_iter().collect(),
             stopped: HashSet::new(),
             status: 0,
+            interrupted: false,
             finished: None,
         }),
         Condvar::new(),
@@ -369,6 +379,7 @@ pub struct Capture {
 
 pub struct Output {
     pub status: i32,
+    pub interrupted: bool,
     pub duration: Duration,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -415,6 +426,7 @@ impl Capture {
         };
         Ok(Output {
             status,
+            interrupted: self.job.interrupted(),
             duration: end.duration_since(self.start),
             stdout: read(self.out)?,
             stderr: read(self.err)?,

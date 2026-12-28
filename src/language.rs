@@ -306,6 +306,9 @@ impl Language {
         match stmt {
             Statement::Let(name, expr) => {
                 let value = self.expression(expr, host)?;
+                if host.exiting() {
+                    return Ok(0);
+                }
                 self.vars
                     .locals
                     .last_mut()
