@@ -52,7 +52,11 @@ def session(home, check, parent=False):
             until(b'\x1b[?2004l')
         until(b'\r\n')
         if prompt:
-            return until(b'%> ').decode()
+            output = until(b'%> ')
+            if parent:
+                # Bash 5 emits these even for a new, isolated interactive shell.
+                output = output.replace(b'\x1b[?2004l\r', b'').replace(b'\x1b[?2004h', b'')
+            return output.decode()
 
     try:
         until(b'%> ')
@@ -181,7 +185,11 @@ def script_jobs(home, parent, background, pipeline, finish, suspend=True):
                 os.write(fd, b'\x1a')
                 until(b'%> ')
                 assert 'Stopped' in command('jobs')
-                state = subprocess.check_output(['ps', '-o', 'stat=', '-p', str(worker)], text=True)
+                if sys.platform == 'linux':
+                    # Minimal Linux images often do not include procps.
+                    state = Path(f'/proc/{worker}/stat').read_text().rsplit(')', 1)[1].split()[0]
+                else:
+                    state = subprocess.check_output(['ps', '-o', 'stat=', '-p', str(worker)], text=True)
                 assert 'T' in state, state
                 assert not marker.exists(), 'next statement ran during suspension'
                 command('fg %1', False)
