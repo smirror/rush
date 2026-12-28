@@ -16,7 +16,7 @@ def timeout(*_):
 def check(binary, home):
     # 実際の通信や削除を試さず、PATH からの起動だけでも検出する。
     (home / '.rushrc').write_text("alias la='ls -la'\nalias remove='rm -rf'\nalias rm='rm -i'\n")
-    for name in ("chmod", "rm", "curl", "read", "mystery", "cat", "ls", "grep", "gzip"):
+    for name in ("chmod", "rm", "curl", "read", "mystery", "cat", "ls", "grep", "gzip", "jq", "find", "git"):
         probe = home / name
         probe.write_text("#!/bin/sh\n: > ran\n")
         probe.chmod(0o700)
@@ -65,6 +65,11 @@ def check(binary, home):
             ("remove -i victim | grep x", '再帰削除（確認指定） 対象: ["victim"] | 一致行を抽出'),
             ("ls | grep -in xyz", '[テキスト] 一致行を抽出・大小文字無視・行番号'),
             ("gzip -c fifo | grep x", '[型注意: gzip → テキスト]'),
+            ("jq . | jq .", '[JSON]'),
+            ("gzip --stdout fifo | jq .", '[型注意: gzip → JSON]'),
+            ("remove victim >out", '[警告: 再帰削除] [警告: 上書き] remove → "rm": 再帰削除（確認なし指定） 対象: ["victim"] > "out"'),
+            ("find . -delete", '[警告: 検索結果を削除]'),
+            ("git reset --hard", '[警告: 変更を破棄]'),
             ("curl -o victim", '通信・ファイル書き込み'),
         ]:
             os.write(fd, b"\x15" + keys.encode())  # Ctrl+U で前の行を消す。

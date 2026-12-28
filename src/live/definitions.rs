@@ -14,6 +14,7 @@ pub(super) const COMMANDS: &[&str] = &[
 #[derive(Copy, Clone)]
 pub(super) enum Stream {
     Text,
+    Json,
     Gzip,
     Unknown,
 }
@@ -60,19 +61,118 @@ impl Stage {
         action
     }
 
+    pub(super) fn warnings(&self) -> impl Iterator<Item = &'static str> {
+        let (flags, args) = self.operands();
+        let long = |flag: &str| flags.iter().any(|s| s == flag);
+        let risk = match self.words[0].rsplit('/').next().unwrap_or_default() {
+            "rm" if self.flag('r') || self.flag('R') || long("--recursive") => {
+                Some("[警告: 再帰削除] ")
+            }
+            "rm" if self.flag('f')
+                || long("--force")
+                || long("--interactive=never")
+                || args.iter().any(|s| s.contains(['*', '?']) || s == "/") =>
+            {
+                Some("[警告: 削除対象を確認] ")
+            }
+            "chmod" if self.flag('R') || long("--recursive") => Some("[警告: 再帰権限変更] "),
+            "find" if self.words.iter().any(|s| s == "-delete") => Some("[警告: 検索結果を削除] "),
+            "sed"
+                if self.flag('i')
+                    || flags
+                        .iter()
+                        .any(|s| s == "--in-place" || s.starts_with("--in-place=")) =>
+            {
+                Some("[警告: 直接編集] ")
+            }
+            "git"
+                if args.first().is_some_and(|s| s == "reset")
+                    && args
+                        .iter()
+                        .take_while(|s| *s != "--")
+                        .any(|s| s == "--hard") =>
+            {
+                Some("[警告: 変更を破棄] ")
+            }
+            _ => None,
+        };
+        risk.into_iter()
+            .chain(self.overwrite.then_some("[警告: 上書き] "))
+    }
+
+    fn opts(&self, shorts: &str, longs: &[&str]) -> bool {
+        self.operands().0.iter().all(|s| {
+            s == "--"
+                || longs.contains(&s.as_str())
+                || (!s.starts_with("--") && s[1..].chars().all(|c| shorts.contains(c)))
+        })
+    }
+    fn gzip_opts(&self) -> bool {
+        self.opts(
+            "123456789cdfknqv",
+            &[
+                "--stdout",
+                "--to-stdout",
+                "--decompress",
+                "--uncompress",
+                "--keep",
+                "--force",
+            ],
+        )
+    }
+    fn decompress(&self) -> bool {
+        self.flag('d')
+            || self
+                .operands()
+                .0
+                .iter()
+                .any(|s| matches!(s.as_str(), "--decompress" | "--uncompress"))
+    }
+    fn stdout(&self) -> bool {
+        self.flag('c')
+            || self
+                .operands()
+                .0
+                .iter()
+                .any(|s| matches!(s.as_str(), "--stdout" | "--to-stdout"))
+    }
+    fn jq_opts(&self) -> bool {
+        self.opts(
+            "rRjncseSMa",
+            &[
+                "--raw-input",
+                "--raw-output",
+                "--null-input",
+                "--compact-output",
+                "--join-output",
+                "--slurp",
+            ],
+        )
+    }
     pub(super) fn output(&self) -> Stream {
         if !self.redirects.is_empty() {
             return Stream::Unknown;
         }
         match self.words[0].as_str() {
-            "ls" | "pwd" | "date" | "du" | "ps" | "wc" | "jq" | "grep" | "sort" | "uniq" => {
-                Stream::Text
+            "jq" if self.jq_opts() => {
+                if self.flag('r')
+                    || self.flag('j')
+                    || self
+                        .operands()
+                        .0
+                        .iter()
+                        .any(|s| matches!(s.as_str(), "--raw-output" | "--join-output"))
+                {
+                    Stream::Text
+                } else {
+                    Stream::Json
+                }
             }
+            "ls" | "pwd" | "date" | "du" | "ps" | "wc" | "grep" | "sort" | "uniq" => Stream::Text,
             "gzip"
-                if !self.flag('d')
-                    && !self.flag('t')
-                    && !self.flag('l')
-                    && (self.flag('c') || self.words.len() == 1) =>
+                if self.gzip_opts()
+                    && !self.decompress()
+                    && (self.stdout() || self.operands().1.is_empty()) =>
             {
                 Stream::Gzip
             }
@@ -84,13 +184,43 @@ impl Stage {
             return "";
         }
         let (flags, args) = self.operands();
-        match (upstream, self.words[0].as_str()) {
-            (Stream::Gzip, "grep" | "rg" | "jq" | "sort" | "uniq") => "[型注意: gzip → テキスト] ",
-            (Stream::Text, "gunzip") if args.is_empty() => "[型注意: テキスト → gzip] ",
-            (Stream::Text, "gzip") if self.flag('d') && args.is_empty() => {
-                "[型注意: テキスト → gzip] "
+        let cmd = self.words[0].as_str();
+        if cmd == "jq" {
+            if !self.jq_opts()
+                || args.len() > 1
+                || self.flag('n')
+                || flags.iter().any(|s| s == "--null-input")
+            {
+                return "";
             }
-            (Stream::Gzip, "gunzip") if args.is_empty() => "[gzip] ",
+            let raw = self.flag('R') || flags.iter().any(|s| s == "--raw-input");
+            return match (upstream, raw) {
+                (Stream::Gzip, false) => "[型注意: gzip → JSON] ",
+                (Stream::Gzip, true) => "[型注意: gzip → テキスト] ",
+                (Stream::Json, false) => "[JSON] ",
+                (Stream::Text | Stream::Json, true) => "[テキスト] ",
+                _ => "",
+            };
+        }
+        if cmd == "gunzip" || cmd == "gzip" && self.decompress() {
+            if !args.is_empty() || !self.gzip_opts() {
+                return "";
+            }
+            return match upstream {
+                Stream::Text => "[型注意: テキスト → gzip] ",
+                Stream::Json => "[型注意: JSON → gzip] ",
+                Stream::Gzip => "[gzip] ",
+                _ => "",
+            };
+        }
+        if matches!(cmd, "grep" | "rg")
+            && (args.len() > 1 || !self.opts("ivncEwFx", &["--ignore-case", "--line-number"]))
+            || matches!(cmd, "sort" | "uniq" | "wc") && !args.is_empty()
+        {
+            return "";
+        }
+        match (upstream, cmd) {
+            (Stream::Gzip, "grep" | "rg" | "sort" | "uniq") => "[型注意: gzip → テキスト] ",
             (Stream::Text, "grep" | "rg" | "wc" | "sort" | "uniq")
                 if !flags.iter().any(|f| f == "--binary") =>
             {
@@ -178,8 +308,8 @@ impl Stage {
             "sort" => "並べ替え".into(),
             "wc" if flag('l') => "行数を数える".into(),
             "wc" => "行・単語・バイト数".into(),
-            "gzip" if flag('d') => "gzip 展開・ファイル変更の可能性".into(),
-            "gzip" if flag('c') || args.is_empty() => "gzip 圧縮出力".into(),
+            "gzip" if self.decompress() => "gzip 展開・ファイル変更の可能性".into(),
+            "gzip" if self.stdout() || args.is_empty() => "gzip 圧縮出力".into(),
             "gzip" => "gzip 圧縮・ファイル変更".into(),
             "gunzip" => "gzip 展開".into(),
             "head" => "先頭を読む".into(),

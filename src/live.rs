@@ -181,6 +181,7 @@ struct Edit<'a> {
 struct Stage {
     words: Vec<String>,
     redirects: String,
+    overwrite: bool,
 }
 
 enum Issue {
@@ -195,7 +196,11 @@ impl Live {
         self.suggest = settings.suggest;
     }
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
-        if let Some(alias) = edit.stage.expand(&self.aliases) {
+        let alias = edit.stage.expand(&self.aliases);
+        for warning in edit.stage.warnings() {
+            edit.summary.push_str(warning);
+        }
+        if let Some(alias) = alias {
             edit.summary
                 .push_str(&format!("{alias} → {:?}: ", edit.stage.words[0]));
         }
@@ -278,6 +283,7 @@ impl Live {
                     if value.is_empty() {
                         return Err(Issue::Syntax(at, "ファイル名が空です"));
                     }
+                    edit.stage.overwrite |= matches!(op, ">" | "2>");
                     let effect = match op {
                         "<" => "読取",
                         ">>" | "2>>" => "追記",
@@ -563,6 +569,47 @@ mod tests {
             assert!(!preview(line).contains("型注意"));
         }
         assert!(!preview("ls '\x1b[2J'").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn risk_and_type_diagnostics_are_conservative() {
+        for (line, expected) in [
+            ("rm -irf files", "警告: 再帰削除"),
+            ("rm -f -i file", "確認指定"),
+            ("chmod -R 777 x", "警告: 再帰権限変更"),
+            ("find . -delete", "警告: 検索結果を削除"),
+            ("git reset --hard", "警告: 変更を破棄"),
+            ("echo x 2>err", "警告: 上書き"),
+            ("sed -i s/a/b/ f", "警告: 直接編集"),
+            ("jq . | jq .", "[JSON]"),
+            ("jq -r . | gzip -d", "型注意: テキスト"),
+            ("gzip --stdout f | gzip --decompress", "[gzip]"),
+            ("gzip -c f | jq .", "型注意: gzip → JSON"),
+            ("gzip -c f | jq -R .", "型注意: gzip → テキスト"),
+        ] {
+            assert!(
+                preview(line).contains(expected),
+                "{line}: {}",
+                preview(line)
+            );
+        }
+        for line in [
+            "rm -i -- -rf",
+            "echo x >>log",
+            "jq --unknown . | gunzip",
+            "gzip -c f | jq -n .",
+            "gzip -c f | grep x file",
+            "gzip -c f | grep --binary x",
+            "gzip -c f | jq . <in",
+            "gzip --fake | jq .",
+            "find . -name x",
+        ] {
+            let text = preview(line);
+            assert!(
+                !text.contains("警告:") && !text.contains("型注意:"),
+                "{line}: {text}"
+            );
+        }
     }
 
     #[test]
