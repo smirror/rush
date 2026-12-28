@@ -69,6 +69,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "gitprompt",
     "highlight",
     "reload",
+    "timeline",
+    "flow",
 ];
 
 #[derive(Copy, Clone)]
@@ -383,6 +385,7 @@ impl Stage {
             "gitprompt" => "Git 表示の設定".into(),
             "highlight" => "構文強調の設定".into(),
             "reload" => "現在の設定を .rushrc で置き換え".into(),
+            "timeline" | "flow" => "セッションの実行記録を表示".into(),
             "ps" => "プロセス一覧".into(),
             "kill" => "シグナルを送信".into(),
             "sleep" => "指定時間待機".into(),

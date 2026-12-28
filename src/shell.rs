@@ -88,6 +88,7 @@ pub struct Shell {
     captures: BTreeMap<usize, (Capture, Inputs)>,
     settings: Settings,
     visits: Visits,
+    timeline: crate::timeline::Timeline,
     workspace: Workspace,
     status: i32,
     exit: Option<i32>,
@@ -104,6 +105,7 @@ impl Shell {
             captures: BTreeMap::new(),
             settings: Settings::default(),
             visits: Visits::default(),
+            timeline: Default::default(),
             workspace: Workspace::default(),
             status: 0,
             exit: None,
@@ -281,6 +283,9 @@ impl Shell {
                 continue;
             }
             let (plan, inputs) = self.resolve(plan, vars)?;
+            let record = !matches!(plan.commands[0].program.as_str(), "timeline" | "flow");
+            let entry = record.then(|| self.timeline.begin(&plan, false));
+            let job = self.next_id;
             self.status = match self.pipeline(line, plan, inputs) {
                 Ok(status) => status,
                 Err(e) => {
@@ -288,6 +293,10 @@ impl Shell {
                     1
                 }
             };
+            if let Some(id) = entry {
+                self.timeline
+                    .finish(id, self.status, self.jobs.contains_key(&job).then_some(job));
+            }
         }
         Ok(self.status)
     }
@@ -320,6 +329,8 @@ impl Shell {
                     c.program.as_str(),
                     "exit"
                         | "cd"
+                        | "timeline"
+                        | "flow"
                         | "reload"
                         | "dirs"
                         | "jump"
@@ -405,6 +416,10 @@ impl Shell {
                     .ok_or("cd: HOME not set")?;
                 self.visits.change(&path)?;
             }
+            "timeline" | "flow" => {
+                self.timeline.show(&c.program, &c.args)?;
+                return Ok(self.status);
+            }
             "reload" => {
                 if !self.interactive || !c.args.is_empty() {
                     return Err("usage: reload (対話専用)".into());
@@ -460,6 +475,7 @@ impl Shell {
                         INTERRUPTED.store(true, Ordering::Relaxed);
                     }
                     self.jobs.remove(&id);
+                    self.timeline.reaped(id, code);
                     return Ok(code);
                 }
                 return Err(format!("job {id} stopped"));
@@ -560,6 +576,8 @@ impl Host for Shell {
         .map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
+        let entry = self.timeline.begin(&plan, true);
+        self.timeline.finish(entry, 0, Some(id));
         self.captures.insert(id, (capture, inputs));
         Ok(id)
     }
@@ -568,7 +586,10 @@ impl Host for Shell {
             .captures
             .remove(&id)
             .ok_or("このジョブはすでに回収されています")?;
-        let out = self.collect(capture, cancel)?;
+        let collected = self.collect(capture, cancel);
+        self.timeline
+            .reaped(id, collected.as_ref().map_or(1, |out| out.status));
+        let out = collected?;
         Ok(Output {
             stdout: out.stdout,
             stderr: out.stderr,

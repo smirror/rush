@@ -193,6 +193,27 @@ struct Stage {
     overwrite: bool,
 }
 
+pub(crate) fn stream_kind(program: &str, args: &[String]) -> &'static str {
+    if args.len() > MAX_TOKENS
+        || args.iter().map(String::len).sum::<usize>() > MAX_BYTES
+        || program.len() > MAX_BYTES
+    {
+        return "不明";
+    }
+    let stage = Stage {
+        words: std::iter::once(program.to_owned())
+            .chain(args.iter().cloned())
+            .collect(),
+        ..Default::default()
+    };
+    match stage.output() {
+        Stream::Text => "テキスト",
+        Stream::Json => "JSON",
+        Stream::Gzip => "gzip",
+        Stream::Unknown => "不明",
+    }
+}
+
 enum Issue {
     Syntax(usize, &'static str), // UTF-8 バイト位置。表示時に文字位置へ変換する。
     Limit,

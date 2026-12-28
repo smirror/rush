@@ -1,0 +1,143 @@
+//! Bounded session metadata. Do not tee streams or retain arguments/output.
+use crate::{
+    live,
+    parser::{Pipeline, Redirect},
+};
+use std::{collections::VecDeque, fmt::Write, time::Instant};
+
+#[derive(Default)]
+pub struct Timeline {
+    next: u64,
+    entries: VecDeque<Entry>,
+}
+struct Entry {
+    id: u64,
+    start: Instant,
+    status: Option<i32>,
+    job: Option<usize>,
+    elapsed: u128,
+    label: String,
+    flow: String,
+}
+impl Timeline {
+    pub fn begin(&mut self, plan: &Pipeline, capture: bool) -> u64 {
+        self.next += 1;
+        if self.entries.len() == 64 {
+            self.entries.pop_front();
+        }
+        let mut label = String::new();
+        let mut flow = String::new();
+        let mut source = "stdin";
+        let pin = plan.commands[0].program == "pin" && !capture;
+        for (i, c) in plan.commands.iter().take(32).enumerate() {
+            let (program, args) = match (pin && i == 0, c.args.as_slice()) {
+                (true, [_, prog, tail @ ..]) => (prog, tail),
+                _ => (&c.program, c.args.as_slice()),
+            };
+            let name = program.chars().take(48).collect::<String>();
+            if i != 0 {
+                label.push_str(" | ");
+            }
+            let _ = write!(label, "{name:?}");
+            let last = i + 1 == plan.commands.len();
+            let mut dest = if !last {
+                "pipe"
+            } else if pin {
+                "pin"
+            } else if capture {
+                "capture"
+            } else {
+                "stdout"
+            };
+            let mut err = if capture || pin {
+                "captured stderr"
+            } else {
+                "stderr"
+            };
+            for redirect in &c.redirects {
+                match redirect {
+                    Redirect::Input(_) => source = "<file",
+                    Redirect::MergeError => err = dest,
+                    Redirect::Output { append, stderr, .. } => {
+                        let target = if *append { ">>file" } else { ">file" };
+                        if *stderr {
+                            err = target;
+                        } else {
+                            dest = target;
+                        }
+                    }
+                }
+            }
+            let kind = live::stream_kind(program, args);
+            let _ = writeln!(
+                flow,
+                "  {}: {source} → {name:?} → {dest} [{kind}] 2→{err}",
+                i + 1
+            );
+            source = if dest == "pipe" || err == "pipe" {
+                "pipe"
+            } else {
+                "pipe(EOF)"
+            };
+        }
+        if plan.commands.len() > 32 {
+            label.push_str(" …");
+            flow.push_str("  …\n");
+        }
+        self.entries.push_back(Entry {
+            id: self.next,
+            start: Instant::now(),
+            status: None,
+            job: None,
+            elapsed: 0,
+            label,
+            flow,
+        });
+        self.next
+    }
+    pub fn finish(&mut self, id: u64, status: i32, job: Option<usize>) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+            entry.elapsed = entry.start.elapsed().as_millis();
+            entry.job = job;
+            entry.status = job.is_none().then_some(status);
+        }
+    }
+    pub fn reaped(&mut self, job: usize, status: i32) {
+        if let Some(id) = self
+            .entries
+            .iter()
+            .find(|e| e.job == Some(job))
+            .map(|e| e.id)
+        {
+            self.finish(id, status, None);
+        }
+    }
+    pub fn show(&self, cmd: &str, args: &[String]) -> Result<(), String> {
+        match (cmd, args) {
+            ("timeline", []) => {
+                for e in &self.entries {
+                    let result = match e.status {
+                        Some(0) => "ok 0".to_string(),
+                        Some(n) => format!("error {n}"),
+                        None => format!("job {} 未回収", e.job.unwrap_or_default()),
+                    };
+                    println!("#{} {result} {}ms {}", e.id, e.elapsed, e.label);
+                }
+            }
+            ("flow", []) => print!("{}", self.entries.back().ok_or("flow: 記録なし")?.flow),
+            ("flow", [n]) => {
+                let id = n.parse::<u64>().map_err(|_| "usage: flow [NUMBER]")?;
+                print!(
+                    "{}",
+                    self.entries
+                        .iter()
+                        .find(|e| e.id == id)
+                        .ok_or("flow: 記録なし")?
+                        .flow
+                );
+            }
+            _ => return Err("usage: timeline | flow [NUMBER]".into()),
+        }
+        Ok(())
+    }
+}

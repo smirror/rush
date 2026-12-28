@@ -7,6 +7,7 @@ mod parser;
 mod runtime;
 mod settings;
 mod shell;
+mod timeline;
 mod workspace;
 
 use helper::DynError;
