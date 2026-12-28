@@ -98,6 +98,14 @@ impl Shell {
                 eprintln!("rush: 履歴の書き込みに失敗: {e}");
             }
         }
+        for job in self.jobs.values() {
+            if !matches!(job.state(), State::Done(_)) {
+                let _ = job.signal(Signal::SIGHUP);
+                if job.state() == State::Stopped {
+                    let _ = job.signal(Signal::SIGCONT);
+                }
+            }
+        }
         std::process::exit(self.exit.unwrap_or(self.status))
     }
 
@@ -106,7 +114,7 @@ impl Shell {
             if self.exit.is_some() {
                 break;
             }
-            if matches!((&plan.gate, self.status), (Gate::Failure, 0))
+            if (plan.gate == Gate::Failure && self.status == 0)
                 || (plan.gate == Gate::Success && self.status != 0)
             {
                 continue;
@@ -156,7 +164,11 @@ impl Shell {
         self.next_id += 1;
         eprintln!("[{id}] {} {}", job.pgid, job.label);
         self.jobs.insert(id, job);
-        Ok(0)
+        Ok(if plan.background {
+            0
+        } else {
+            128 + Signal::SIGTSTP as i32
+        })
     }
 
     fn builtin(&mut self, c: &Command) -> Result<i32, String> {
