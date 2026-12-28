@@ -6,8 +6,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "alias", "awk", "bg", "cat", "cd", "chmod", "compare", "cp", "curl", "cut", "date", "diff",
     "du", "echo", "env", "exit", "export", "fg", "find", "git", "grep", "gunzip", "gzip", "head",
     "image", "jobs", "jq", "kill", "less", "ls", "mkdir", "mv", "path", "pin", "pins", "printenv",
-    "printf", "ps", "pwd", "read", "recall", "rg", "rm", "rmdir", "sed", "sleep", "sort", "tail",
-    "tar", "tee", "touch", "tr", "unalias", "uniq", "unpin", "unset", "wait", "wc", "which",
+    "printf", "prompt", "ps", "pwd", "read", "recall", "rg", "rm", "rmdir", "sed", "sleep", "sort",
+    "suggest", "tail", "tar", "tee", "touch", "tr", "unalias", "uniq", "unpin", "unset", "wait",
+    "wc", "which",
 ];
 
 #[derive(Copy, Clone)]
@@ -164,7 +165,7 @@ impl Stage {
             "jq" => return "JSON を処理".into(),
             "awk" | "sed" | "tr" | "cut" => return "テキスト処理（式は未評価）".into(),
             "env" | "printenv" => return "環境の表示またはコマンド実行".into(),
-            "alias" | "unalias" | "path" | "export" | "unset" => {
+            "alias" | "unalias" | "path" | "export" | "unset" | "prompt" | "suggest" => {
                 return "セッション設定を変更".into()
             }
             "git" => {

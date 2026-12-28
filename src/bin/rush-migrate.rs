@@ -58,9 +58,8 @@ fn word(input: &str) -> Check<(&str, &str)> {
 fn check_program(program: &str) -> Check<()> {
     match program {
         "eval" => Err("eval は実行時にコードを解釈します"),
-        "pin" | "pins" | "compare" | "recall" | "unpin" | "image" | "path" => {
-            Err("rush のワークスペース用コマンドと名前が衝突します")
-        }
+        "pin" | "pins" | "compare" | "recall" | "unpin" | "image" | "path" | "suggest"
+        | "prompt" => Err("rush のワークスペース用コマンドと名前が衝突します"),
         _ if program.starts_with('@') => Err("rush の固定結果の参照と衝突します"),
         "." | "source" => Err("source (.) による動的な読み込みには対応していません"),
         "if" | "then" | "elif" | "else" | "fi" | "for" | "while" | "until" | "do" | "done"

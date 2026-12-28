@@ -79,8 +79,40 @@ def daily(home):
     print('PASS: PATH, directory and escaped file Tab; glob, quoting, no match and command diagnostics')
 
 
+def personalize(home):
+    root = Path(home)
+    (root / '.rush_history').write_text('#V2\necho saved-history-token\n')
+    (root / '.rushrc').write_text("suggest on\nprompt 'good%> ' 'oops%> '\n")
+
+    def check(fd, command, until):
+        os.write(fd, b'echo saved-')
+        until('history-token  [履歴 →]'.encode())
+        os.write(fd, b'\x15echo cleared\r')
+        until(b'\x1b[?2004l')
+        output = until(b'good%> ')
+        assert b'cleared' in output and b'saved-history-token' not in output
+        os.write(fd, b'echo saved-')
+        until('history-token  [履歴 →]'.encode())
+        os.write(fd, b'\x1b[C\r')
+        until(b'\x1b[?2004l')
+        assert b'saved-history-token\r\n' in until(b'good%> ')
+        command('false', False)
+        until(b'oops%> ')
+        command('suggest off')
+        os.write(fd, b'echo saved-\x1b[C\r')
+        assert '履歴 →'.encode() not in until(b'\x1b[?2004l')
+        assert b'saved-\r\n' in until(b'good%> ')
+        command('prompt reset', False)
+        until('rush 🙂 %> '.encode())
+        command('false', False)
+        until('rush 💀 %> '.encode())
+    session(home, check)
+    print('PASS: opt-in history, clear, Right, opt-out and custom/default prompts')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-daily-') as home:
         settings(home)
         daily(home)
+        personalize(home)
     assert not Path(home).exists()

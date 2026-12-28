@@ -22,6 +22,7 @@ pub struct Live {
     budget: Duration,
     path: Option<String>,
     aliases: Aliases,
+    suggest: bool,
 }
 
 impl Default for Live {
@@ -30,6 +31,7 @@ impl Default for Live {
             budget: Duration::from_millis(5),
             path: None,
             aliases: Aliases::default(),
+            suggest: false,
         }
     }
 }
@@ -38,8 +40,8 @@ impl Helper for Live {}
 impl Highlighter for Live {}
 impl Validator for Live {}
 
-// String の Hint は右矢印で入力に挿入される。説明は表示するだけ。
-pub struct Explanation(String);
+// 右矢印で挿入するのは履歴の差分だけ。作用の説明は表示専用。
+pub struct Explanation(String, Option<String>);
 
 impl Hint for Explanation {
     fn display(&self) -> &str {
@@ -47,14 +49,14 @@ impl Hint for Explanation {
     }
 
     fn completion(&self) -> Option<&str> {
-        None
+        self.1.as_deref()
     }
 }
 
 impl Hinter for Live {
     type Hint = Explanation;
 
-    fn hint(&self, line: &str, _: usize, _: &Context<'_>) -> Option<Explanation> {
+    fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<Explanation> {
         let start = Instant::now();
         let text = match self.scan(line, false, start) {
             Ok(edit) => edit.summary,
@@ -76,7 +78,31 @@ impl Hinter for Live {
         } else {
             hint.push_str(&text);
         }
-        Some(Explanation(hint))
+        let suffix = if self.suggest
+            && line.len() == pos
+            && (2..=MAX_BYTES).contains(&pos)
+            && !line.starts_with(char::is_whitespace)
+        {
+            (0..ctx.history_index())
+                .rev()
+                .take(100)
+                .take_while(|_| start.elapsed() < self.budget)
+                .find_map(|index| {
+                    let item = ctx
+                        .history()
+                        .get(index, rustyline::history::SearchDirection::Reverse)
+                        .ok()??;
+                    let rest = item.entry.strip_prefix(line)?;
+                    (!rest.is_empty() && rest.len() <= 120 && !rest.chars().any(char::is_control))
+                        .then(|| rest.to_owned())
+                })
+        } else {
+            None
+        };
+        if let Some(s) = &suffix {
+            hint = format!("{s}  [履歴 →]{hint}");
+        }
+        Some(Explanation(hint, suffix))
     }
 }
 
@@ -162,6 +188,7 @@ impl Live {
     pub fn configure(&mut self, settings: &Settings) {
         self.path = Some(settings.env.get("PATH").unwrap_or_default());
         self.aliases.clone_from(&settings.aliases);
+        self.suggest = settings.suggest;
     }
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
         if let Some(alias) = edit.stage.expand(&self.aliases) {

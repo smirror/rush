@@ -18,6 +18,8 @@ pub type Aliases = BTreeMap<String, Vec<String>>;
 pub struct Settings {
     pub aliases: Aliases,
     pub env: Environment,
+    pub suggest: bool,
+    pub prompts: Option<(String, String)>,
 }
 
 fn simple(text: &str) -> Result<Command, String> {
@@ -36,7 +38,10 @@ fn simple(text: &str) -> Result<Command, String> {
 }
 
 pub fn directive(name: &str) -> bool {
-    matches!(name, "alias" | "unalias" | "export" | "unset" | "path")
+    matches!(
+        name,
+        "alias" | "unalias" | "export" | "unset" | "path" | "prompt" | "suggest"
+    )
 }
 
 impl Settings {
@@ -78,6 +83,28 @@ impl Settings {
     pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {
         let args = cmd.args.as_slice();
         match cmd.program.as_str() {
+            "suggest" => {
+                self.suggest = match args {
+                    [value] if value == "on" => true,
+                    [value] if value == "off" => false,
+                    _ => return Err("usage: suggest on|off".into()),
+                }
+            }
+            "prompt" => {
+                self.prompts = match args {
+                    [reset] if reset == "reset" => None,
+                    [ok, fail]
+                        if args.iter().all(|s| {
+                            !s.trim().is_empty()
+                                && s.len() <= 120
+                                && !s.chars().any(char::is_control)
+                        }) =>
+                    {
+                        Some((ok.clone(), fail.clone()))
+                    }
+                    _ => return Err("usage: prompt 'OK> ' 'ERR> ' | prompt reset".into()),
+                }
+            }
             "alias" => {
                 let (name, argv) = match args {
                     [spec] => {

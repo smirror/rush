@@ -192,8 +192,16 @@ impl Shell {
             let prompt = match (interactive, self.status) {
                 (false, _) => "",
                 _ if depth > 0 => "... ",
-                (true, 0) => "rush 🙂 %> ",
-                (true, _) => "rush 💀 %> ",
+                (true, 0) => self
+                    .settings
+                    .prompts
+                    .as_ref()
+                    .map_or("rush 🙂 %> ", |p| p.0.as_str()),
+                (true, _) => self
+                    .settings
+                    .prompts
+                    .as_ref()
+                    .map_or("rush 💀 %> ", |p| p.1.as_str()),
             };
             if interactive {
                 INTERRUPTED.store(false, Ordering::Relaxed);
