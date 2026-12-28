@@ -39,6 +39,7 @@ pub struct Word {
 impl Pipeline<Word> {
     pub fn resolve(
         self,
+        files: bool,
         mut expand: impl FnMut(String) -> Result<String, String>,
     ) -> Result<Pipeline, String> {
         let mut resolve = |w: Word| {
@@ -54,11 +55,18 @@ impl Pipeline<Word> {
             if program.is_empty() {
                 return Err("コマンド名が空です".into());
             }
-            let args = cmd
-                .args
-                .into_iter()
-                .map(&mut resolve)
-                .collect::<Result<_, _>>()?;
+            let mut args = Vec::new();
+            for arg in cmd.args {
+                if files
+                    && !arg.literal
+                    && arg.value.contains(['*', '?'])
+                    && !arg.value.starts_with(['$', '@'])
+                {
+                    expand_files(&arg.value, &mut args)?;
+                } else {
+                    args.push(resolve(arg)?);
+                }
+            }
             let mut redirects = Vec::new();
             for r in cmd.redirects {
                 redirects.push(match r {
@@ -87,6 +95,38 @@ impl Pipeline<Word> {
             background: self.background,
         })
     }
+}
+
+// 確定後の未引用引数だけが対象。変数の値や固定結果をパターンとして再解釈しない。
+fn expand_files(pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
+    if pattern.contains("**") {
+        return Err("再帰 glob (**) は未対応です".into());
+    }
+    let options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: true,
+        require_literal_leading_dot: true,
+    };
+    let before = args.len();
+    for result in glob::glob_with(pattern, options).map_err(|e| e.to_string())? {
+        let path = result.map_err(|e| e.to_string())?;
+        if args.len() - before >= 4096 {
+            return Err("glob の一致数は 4096 件までです".into());
+        }
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "glob: UTF-8 以外の名前です")?;
+        args.push(if pattern.starts_with("./") && !path.starts_with("./") {
+            format!("./{path}")
+        } else {
+            path
+        });
+    }
+    if args.len() == before {
+        return Err(format!("glob: 一致するファイルがありません: {pattern:?}"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -258,7 +298,7 @@ mod tests {
     fn plan(line: &str) -> Result<Vec<Pipeline>, ParseError> {
         Ok(parse(line)?
             .into_iter()
-            .map(|p| p.resolve(Ok).unwrap())
+            .map(|p| p.resolve(false, Ok).unwrap())
             .collect())
     }
     #[test]

@@ -202,6 +202,31 @@ fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
     Ok(p)
 }
 
+pub fn launch_status(error: &io::Error) -> i32 {
+    match error.kind() {
+        io::ErrorKind::NotFound => 127,
+        io::ErrorKind::PermissionDenied => 126,
+        _ => 1,
+    }
+}
+fn diagnostic(program: &str, error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound if program == "la" => {
+            "la: コマンドが見つかりません。ls -la または alias la='ls -la' を使えます".into()
+        }
+        io::ErrorKind::NotFound if program.contains('/') => {
+            format!("{program:?}: 実行ファイルまたはインタープリターが見つかりません")
+        }
+        io::ErrorKind::NotFound => {
+            format!("{program:?}: コマンドが見つかりません。名前と PATH を確認してください")
+        }
+        io::ErrorKind::PermissionDenied => {
+            format!("{program:?}: 実行できません。権限とファイルの種類を確認してください")
+        }
+        _ => format!("{program:?}: {error}"),
+    }
+}
+
 /// 展開済みの argv のみを扱い、入力行やパスをシェル構文として再解析しない。
 pub fn exec_stage(
     mut args: impl Iterator<Item = std::ffi::OsString>,
@@ -239,7 +264,7 @@ pub fn exec_stage(
     }
     let program = args.next().ok_or_else(invalid)?;
     let error = Process::new(&program).args(args).exec();
-    eprintln!("rush: {program:?}: {error}");
+    eprintln!("rush: {}", diagnostic(&program.to_string_lossy(), &error));
     Ok(std::process::ExitCode::from(
         if error.kind() == io::ErrorKind::NotFound {
             127
@@ -355,7 +380,7 @@ pub fn launch(
                         while waitpid(pid, None) == Err(nix::Error::EINTR) {}
                     }
                 }
-                return Err(io::Error::new(e.kind(), format!("{}: {e}", cmd.program)));
+                return Err(io::Error::new(e.kind(), diagnostic(&cmd.program, &e)));
             }
         }
     }

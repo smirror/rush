@@ -198,6 +198,9 @@ impl Shell {
             if interactive {
                 INTERRUPTED.store(false, Ordering::Relaxed);
             }
+            if let Some(live) = rl.helper_mut() {
+                live.configure(&self.settings);
+            }
             let line = match rl.readline(prompt) {
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => line,
@@ -322,11 +325,7 @@ impl Shell {
             Ok(job) => job,
             Err(e) => {
                 eprintln!("rush: {e}");
-                return Ok(if e.kind() == io::ErrorKind::NotFound {
-                    127
-                } else {
-                    1
-                });
+                return Ok(runtime::launch_status(&e));
             }
         };
         if !plan.background {
@@ -422,7 +421,7 @@ impl Shell {
         vars: &Variables,
     ) -> Result<(Pipeline, Inputs), String> {
         let mut inputs = Vec::new();
-        let mut resolved = plan.resolve(|word| {
+        let mut resolved = plan.resolve(true, |word| {
             if let Some(name) = word.strip_prefix("$env.") {
                 return self
                     .settings

@@ -25,7 +25,7 @@ fn simple(text: &str) -> Result<Command, String> {
     let Ok([plan]) = <[_; 1]>::try_from(plans) else {
         return Err("設定は 1 行につき 1 件です".into());
     };
-    let plan = plan.resolve(Ok)?;
+    let plan = plan.resolve(false, Ok)?;
     let Ok([cmd]) = <[_; 1]>::try_from(plan.commands) else {
         return Err("設定にパイプは使えません".into());
     };

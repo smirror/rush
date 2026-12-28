@@ -1,3 +1,4 @@
+mod completion;
 mod helper;
 mod language;
 mod live;

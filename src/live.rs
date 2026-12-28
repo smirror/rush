@@ -1,4 +1,5 @@
-//! 入力中は現在の行と固定の候補だけを使う。実行用の解析・展開・I/O は行わない。
+//! 説明にファイル I/O は使わない。ローカルの名前探索は明示的な Tab に限る。
+use crate::settings::{Aliases, Settings};
 use rustyline::{
     completion::Completer,
     highlight::Highlighter,
@@ -20,12 +21,16 @@ const PATH: &[&str] = &["./"];
 
 pub struct Live {
     budget: Duration,
+    path: Option<String>,
+    aliases: Aliases,
 }
 
 impl Default for Live {
     fn default() -> Self {
         Self {
             budget: Duration::from_millis(5),
+            path: None,
+            aliases: Aliases::default(),
         }
     }
 }
@@ -77,7 +82,7 @@ impl Hinter for Live {
 }
 
 impl Completer for Live {
-    type Candidate = &'static str;
+    type Candidate = String;
 
     fn complete(
         &self,
@@ -100,11 +105,36 @@ impl Completer for Live {
         } else {
             edit.stage.choices(edit.prefix)
         };
-        let matches = choices
+        let mut matches: Vec<String> = choices
             .iter()
-            .copied()
             .filter(|s| s.starts_with(edit.prefix))
+            .map(|s| s.to_string())
             .collect();
+        let first = edit.stage.words.first().map(String::as_str);
+        if first.is_none() {
+            matches.extend(
+                self.aliases
+                    .keys()
+                    .filter(|s| s.starts_with(edit.prefix))
+                    .cloned(),
+            );
+        }
+        if let Some(path) = &self.path {
+            if first.is_none()
+                || choices == PATH
+                || (choices.is_empty() && !edit.prefix.starts_with('-'))
+            {
+                matches.extend(crate::completion::candidates(
+                    path,
+                    edit.prefix,
+                    first.is_none(),
+                    first == Some("cd") && edit.redirect.is_none(),
+                    start,
+                ));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        matches.retain(|name| seen.insert(name.clone()));
         Ok((pos - edit.prefix.len(), matches))
     }
 }
@@ -129,6 +159,10 @@ enum Issue {
 }
 
 impl Live {
+    pub fn configure(&mut self, settings: &Settings) {
+        self.path = Some(settings.env.get("PATH").unwrap_or_default());
+        self.aliases.clone_from(&settings.aliases);
+    }
     // 1 回の呼び出しで完結させる。次の編集に持ち越す仕事も結果もない。
     fn scan<'a>(&self, line: &'a str, tab: bool, start: Instant) -> Result<Edit<'a>, Issue> {
         if line.len() > MAX_BYTES {
@@ -425,11 +459,12 @@ mod tests {
         let history = DefaultHistory::new();
         let ctx = Context::new(&history);
         let tab = |s: &str| live.complete(s, s.len(), &ctx).unwrap();
-        assert_eq!(tab("猫|ch"), (4, vec!["chmod"]));
-        assert_eq!(tab("chmod -R 7"), (9, vec!["700", "755"]));
-        assert_eq!(tab("chmod 755 ."), (10, vec!["./"]));
-        assert_eq!(tab("rm -"), (3, vec!["-i", "--"]));
-        assert_eq!(tab("chmod >"), (7, vec!["./"]));
+        let words = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(tab("猫|ch"), (4, words(&["chmod"])));
+        assert_eq!(tab("chmod -R 7"), (9, words(&["700", "755"])));
+        assert_eq!(tab("chmod 755 ."), (10, words(&["./"])));
+        assert_eq!(tab("rm -"), (3, words(&["-i", "--"])));
+        assert_eq!(tab("chmod >"), (7, words(&["./"])));
         assert!(tab("mystery 7").1.is_empty());
         assert!(tab("rm 'a|ch").1.is_empty());
         assert!(live.complete("chmod", 2, &ctx).unwrap().1.is_empty());
@@ -441,6 +476,7 @@ mod tests {
         let ctx = Context::new(&history);
         let expired = Live {
             budget: Duration::ZERO,
+            ..Live::default()
         };
         assert!(expired
             .hint("rm old", 6, &ctx)

@@ -21,7 +21,7 @@ def settings(home):
 
     def check(fd, command, until):
         assert '.hidden' in command('la . | grep hidden')
-        assert 'two words' in command('rushenv RUSH_TEST')
+        assert 'two words' in command('rushen\t RUSH_TEST')
         assert 'two words' in command('echo $env.RUSH_TEST')
         command("export RUSH_TEST 'new data'")
         command('let result = rushenv RUSH_TEST | cat')
@@ -47,7 +47,40 @@ def settings(home):
     print('PASS: rc recovery, aliases on restart, export/unset, PATH, captured child and script isolation')
 
 
+def daily(home):
+    root = Path(home)
+    (root / 'src').mkdir()
+    for name in ['a.rs', 'b c.rs', '.hidden.rs', 'src/inside.rs', 'data set.txt']:
+        (root / name).write_text('file-ok')
+    (root / 'foo|touch bad').write_text('arg-ok')
+    (root / 'noexec').write_text('no')
+    exe = root / 'rushunique'
+    exe.write_text('#!/bin/sh\necho found-unique\n')
+    exe.chmod(0o700)
+    (root / '.rushrc').write_text(f"path prepend '{root.resolve()}'\n")
+
+    def check(fd, command, until):
+        assert 'found-unique' in command('rushuniq\t')
+        assert 'file-ok' in command('cat data\t')
+        assert 'file-ok' in command('cat src/in\t')
+        assert 'arg-ok' in command('cat foo\t')
+        assert not (root / 'bad').exists()
+        out = command("printf '<%s>' *.rs src/*.rs")
+        assert '<a.rs><b c.rs><src/inside.rs>' in out and '.hidden' not in out, out[-200:]
+        assert '*.rs *.rs' in command("echo '*.rs' \\*.rs")
+        assert '一致するファイル' in command('touch bad-none*.abc')
+        assert not (root / 'bad-none*.abc').exists()
+        assert 'alias la' in command('la')
+        assert 'PATH' in command('rush-no-such-exe')
+        assert '権限' in command('./noexec')
+        command('cd sr\t')
+        assert '/src' in command('pwd')
+    session(home, check)
+    print('PASS: PATH, directory and escaped file Tab; glob, quoting, no match and command diagnostics')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-daily-') as home:
         settings(home)
+        daily(home)
     assert not Path(home).exists()
