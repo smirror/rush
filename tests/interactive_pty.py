@@ -16,6 +16,7 @@ def search(home):
     from workspace_pty import PNG
     (root / '--clipboard').write_bytes(PNG)
     (root / '-rf').write_text('literal option file')
+    (root / '2').write_bytes(b'file argument\x00bytes\n')
     (root / '.rushrc').write_text("alias printunique='echo alias-ok'\n")
 
     def check(fd, command, until):
@@ -37,6 +38,15 @@ def search(home):
         assert 'PNG 1x1' in command('')
         assert 'identical' in command('cmp ./--clipboard @file:test && echo identical')
         assert 'literal option file' in command('cat ,rf\t')
+        for operator in ['>', '>>']:
+            suffix = operator + 'out'
+            os.write(fd, b'cat ,2' + suffix.encode() + b'\x02' * len(suffix) + b'\t')
+            until(b'cat ./2' + suffix.encode())
+            output = command('\x05')
+            assert 'file argument' not in output and 'cat:' not in output, repr(output[-100:])
+            assert (root / 'out').read_bytes() == (root / '2').read_bytes() * len(operator)
+        assert 'file argument' in command('cat 2 2>errors')
+        assert (root / 'errors').read_bytes() == b''
         os.write(fd,b'rm ,rf\t')
         until(b'rm ./-rf')
         command('\x15echo cancelled')

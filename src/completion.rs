@@ -291,9 +291,9 @@ pub fn candidates(
         .into_iter()
         .map(|s| {
             let path = format!("{base}{s}");
-            // A filename inserted by Tab must remain an operand. In particular,
-            // fuzzy matches can introduce a leading '-' that wasn't typed.
-            if !command && path.starts_with('-') {
+            // Preserve the operand even if the following editor text is a
+            // redirect: bare `2` next to `>` or `>>` selects stderr.
+            if !command && (path.starts_with('-') || path == "2") {
                 escape(&format!("./{path}"))
             } else {
                 escape(&path)
