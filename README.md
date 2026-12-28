@@ -1,55 +1,59 @@
 # rush
 
-Rust で作る、速く、簡単に書ける対話型 Unix シェル。
+Rust 製の対話型 Unix シェル。普段はコマンドを書くだけ。繰り返しや分岐が必要になったら、試したパイプラインをそのまま `let` の右辺に置ける。
 
 ## 起動する
 
-Rust と Cargo が使える Unix 環境で、リポジトリのルートから起動する。
+Rust の stable ツールチェーンと Cargo を使用する。検証環境は macOS、Rust 1.99.1。リポジトリのルートから起動する。
 
 ```sh
 cargo run
 ```
 
-`rush 🙂 %> ` が表示されたら、例えば以下を 1 行ずつ入力する。
-
-```sh
-pwd
-cd src
-pwd
-printf '%s' 'a b' | wc -c
-exit
-```
-
-2 回目の `pwd` は `src` ディレクトリを表示し、`wc -c` は空白を含む `a b` のバイト数 `3` を返す。`exit` または空行での Ctrl+D で終了する。対話時の履歴は `~/.rush_history` に保存する。
-
-## 現在使える機能（Phase 0）
-
-- 外部コマンドの実行、単一引用符・二重引用符・バックスラッシュによる引数の指定、外部コマンド 2 個をつなぐ `|`。
-- 組み込みの `cd`、`jobs`、`fg`、`exit` は単独で使う。`pwd` は外部コマンド。
-- 引用符が閉じていない行や `|` で終わる行は、先頭のコマンドも実行せずに診断を表示する。次のプロンプトで入力し直す。
-
-3 個以上のコマンドをつなぐパイプ、リダイレクト、`&&`、`||`、`&` は未対応。変数や `*` などのファイル名パターンは展開しない。開発時の確認には `cargo check` と `cargo test` を使う。
-
-## 目指す操作感
-
-普段はコマンドを書くだけ。分岐や繰り返しが必要になったら `let`、`if`、`for` を使う。
-対話中に組み立てたパイプラインを、そのまま式としてスクリプトに持ち込める設計を目指す。
+`rush 🙂 %> ` が表示されたら、以下を 1 行ずつ入力する。
 
 ```text
-# 目指す操作例（構文案・未実装）
-git ls-files | sort
-let files = (git ls-files | sort).lines()
+printf '%s\n' 'a b' c | sort | cat
+let result = printf '%s\n' 'a b' c | sort | cat
+if result.status == 0 {
+    for item in result.lines() {
+        printf '<%s>\n' $item
+    }
+}
 ```
 
-- **入力中に確認できる** — 型や副作用をもとに、引数の候補、操作の説明、安全に計算できるプレビューを表示する。
-- **既存の CLI が使える** — Unix のバイト列をそのまま流し、必要なときだけ `.text()` や `.json()` で値に変換する。
-- **POSIX 互換より移行しやすさを優先する** — 既存のスクリプトは `sh script.sh` や `bash script.sh` で実行する。rush 自体に POSIX 互換モードは設けない。
+最初の行はそのまま出力する。2 行目からは結果を保存し、`<a b>` と `<c>` を表示する。ブロックの途中では `... ` が次の行を待つ。同じ内容をファイルに保存して `cargo run -- example.rush` でも実行できる。
 
-## 設計・開発計画
+`exit` または空行で Ctrl+D を入力して終了する。対話履歴は `~/.rush_history` に保存する。入力を履歴に残したくないデータは直接貼り付けず、ファイル指定を使う。
 
-- [設計方針](docs/design.md) — 言語、実行モデル、対話 UI の責務と未決事項
-- [ロードマップ](docs/roadmap.md) — 現状、実装順、各段階の完了条件
+## コマンドとジョブ
 
-## 実装の参考
+- 外部コマンド間の `|` はバイト列を逐次渡す。`<`、`>`、`>>`、`2>`、`2>>`、`2>&1` を指定できる。転送先は左から順に適用する。
+- `&&` と `||` は同じ優先順位で左から判定する。パイプの終了コードは最終段のもの。実行しない側の変数や固定結果は展開しない。
+- `sleep 10 &` のように単一パイプラインの末尾に `&` を付けるとバックグラウンドで起動する（標準入力は既定で `/dev/null`）。`jobs` で番号を調べ、`fg 1` で前面へ、Ctrl+Z で停止、`bg 1` で再開、`wait 1` で完了を待つ。前面のジョブの割り込みは Ctrl+C。
+- `cd`、`jobs`、`fg`、`bg`、`wait`、`exit` などの組み込みは単独で使う。組み込み自体のリダイレクトやパイプ接続には対応しない。
 
-- [ytakano/rust_zero](https://github.com/ytakano/rust_zero)
+## 機能別ガイド
+
+| やりたいこと | 入口 |
+|---|---|
+| 入力中に作用や引数候補を見る | [説明と Tab 補完](docs/live.md)。`chmod 755 src` と入力し、**実行せず Ctrl+U で消す** |
+| コマンドを非同期実行する、JSON を読む | [関数・spawn・await・cancel・結果 API](docs/language.md) |
+| 結果を固定・比較・再利用する、PNG を入力する | [ワークスペース](docs/workspace.md) |
+| 既存の sh スクリプトを移行する | [rush-migrate](docs/migration.md)。まず `cargo run --bin rush-migrate -- example.sh` で差分を確認 |
+
+POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `bash script.sh` で実行する。`*` によるファイル名展開や `;` での文の連結はサポートしない。未引用の `$name` は 1 語全体の場合だけ展開し、`"$name"` は文字列として渡す。
+
+## 開発
+
+[設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [性能の測定方法](docs/performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
+
+```sh
+cargo fmt --all --check
+cargo check --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --bins
+```
+
+実際の入力編集やジョブ制御の確認には、ビルド後に macOS の通常のシェルから `for f in tests/*_pty.py; do python3 -B "$f" || break; done` を実行する。Python 3 の標準ライブラリを使う。
