@@ -1,4 +1,6 @@
 //! Unix プロセスとバイトストリーム。端末を操作するのは呼び出し側。
+#[cfg(target_os = "macos")]
+pub mod darwin;
 use crate::parser::{Command, Redirect};
 use nix::{
     sys::{
@@ -309,7 +311,7 @@ fn stage(
     last: bool,
     mode: Mode,
     capture: Option<&(PipeWriter, PipeWriter)>,
-    prepare: &impl Fn(&mut Process) -> io::Result<()>,
+    prepare: &impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
     let mut p = process?;
     if mode != Mode::Script {
@@ -334,7 +336,9 @@ fn stage(
         Some(r)
     };
     if group.is_none() && mode == Mode::Foreground {
-        prepare(&mut p)?;
+        if let Some(pid) = prepare(&mut p, last && capture.is_none())? {
+            return Ok((pid, next));
+        }
     }
     // Child は下の waitpid で回収するため、ここでは待たない。
     let child = p.spawn()?;
@@ -347,7 +351,7 @@ pub fn launch(
     label: &str,
     mode: Mode,
     capture: Option<&(PipeWriter, PipeWriter)>,
-    prepare: impl Fn(&mut Process) -> io::Result<()>,
+    prepare: impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<Job> {
     let mut children = Vec::new();
     let mut input = None;
@@ -452,9 +456,14 @@ impl Capture {
         let (err, stderr) = io::pipe()?;
         let out = collect(out);
         let err = collect(err);
-        let job = launch(commands, env, label, mode, Some(&(stdout, stderr)), |_| {
-            Ok(())
-        })?;
+        let job = launch(
+            commands,
+            env,
+            label,
+            mode,
+            Some(&(stdout, stderr)),
+            |_, _| Ok(None),
+        )?;
         Ok(Self {
             job,
             start,

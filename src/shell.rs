@@ -328,7 +328,21 @@ impl Shell {
             line,
             self.mode(plan.background),
             None,
-            |cmd| tty.prepare(cmd),
+            |cmd, _inherit| {
+                #[cfg(target_os = "macos")]
+                if _inherit
+                    && tty.0.is_some()
+                    && cmd.get_envs().next().is_none()
+                    && plan.commands[0].redirects.is_empty()
+                {
+                    return runtime::darwin::suspended(cmd, |pid| {
+                        tcsetpgrp(io::stdin(), pid).map_err(io::Error::from)
+                    })
+                    .map(Some);
+                }
+                tty.prepare(cmd)?;
+                Ok(None)
+            },
         ) {
             Ok(job) => job,
             Err(e) => {

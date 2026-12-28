@@ -66,10 +66,14 @@ impl Hinter for Live {
             }
             Err(Issue::Limit) => LIMIT.into(),
         };
-        if text.is_empty() {
+        if text.is_empty() && !self.suggest {
             return None;
         }
-        let mut hint = String::from("  [未実行] ");
+        let mut hint = if text.is_empty() {
+            String::new()
+        } else {
+            String::from("  [未実行] ")
+        };
         if start.elapsed() >= self.budget {
             hint.push_str(LIMIT);
         } else if let Some((end, _)) = text.char_indices().nth(MAX_CHARS) {
@@ -102,7 +106,7 @@ impl Hinter for Live {
         if let Some(s) = &suffix {
             hint = format!("{s}  [履歴 →]{hint}");
         }
-        Some(Explanation(hint, suffix))
+        (!hint.is_empty()).then_some(Explanation(hint, suffix))
     }
 }
 
@@ -299,8 +303,16 @@ impl Live {
             if let Some(pos) = required {
                 return Err(Issue::Syntax(pos, "右側にコマンドが必要です"));
             }
-            if !edit.stage.words.is_empty() {
-                self.describe(&mut edit, upstream);
+            if let Some(name) = edit.stage.words.first() {
+                // 単独の未定義コマンドに毎文字同じ注意を再描画しない。
+                // 引用エラー、パイプの各段、転送先などの情報は省かない。
+                if !edit.summary.is_empty()
+                    || !edit.stage.redirects.is_empty()
+                    || self.aliases.contains_key(name)
+                    || COMMANDS.contains(&name.as_str())
+                {
+                    self.describe(&mut edit, upstream);
+                }
             }
         }
         Ok(edit)
@@ -313,6 +325,32 @@ fn boundary(ch: char) -> bool {
 
 // 未完成の単語では、閉じていない引用符または末尾の \ の位置を返す。
 fn word(input: &str, at: usize) -> Result<(String, &str), Issue> {
+    // 長い通常語は 1 文字ずつ String に積まず、次の境界までまとめてコピーする。
+    // ASCII の区切りと引用記号は UTF-8 の継続バイトに一致しない。
+    if input.len() >= 64 {
+        let end = input
+            .bytes()
+            .position(|c| {
+                matches!(
+                    c,
+                    b' ' | b'\t'
+                        | b'|'
+                        | b'&'
+                        | b';'
+                        | b'<'
+                        | b'>'
+                        | b'\n'
+                        | b'\r'
+                        | b'\''
+                        | b'"'
+                        | b'\\'
+                )
+            })
+            .unwrap_or(input.len());
+        if end == input.len() || boundary(input.as_bytes()[end] as char) {
+            return Ok((input[..end].to_owned(), &input[end..]));
+        }
+    }
     let mut chars = input.char_indices();
     let mut value = String::new();
     let mut quote = None;
@@ -518,6 +556,22 @@ mod tests {
     }
 
     #[test]
+    fn long_word_preserves_unicode_escaping_and_delimiters() {
+        let value = "猫".repeat(32);
+        for suffix in ["", " | grep cat", ">out", "&&ls"] {
+            assert_eq!(
+                word(&format!("{value}{suffix}"), 0).ok(),
+                Some((value.clone(), suffix))
+            );
+        }
+        assert!(word(&format!("{value}'"), 0).is_err());
+        assert_eq!(
+            word(&format!("{value}\\ a"), 0).ok(),
+            Some((format!("{value} a"), ""))
+        );
+    }
+
+    #[test]
     fn unfinished_syntax_points_to_the_opening_character() {
         for (line, message) in [
             ("rm 犬 'x", "6文字目: 引用符"),
@@ -589,6 +643,8 @@ mod tests {
         let next = live.hint("rm new", 3, &ctx).unwrap();
         assert!(next.display().contains("new") && !next.display().contains("old"));
         assert!(live.hint("", 0, &ctx).is_none());
+        assert!(live.hint("mystery argument", 16, &ctx).is_none());
+        assert!(preview("mystery >out").contains("上書き"));
     }
 
     #[test]
@@ -616,7 +672,8 @@ mod tests {
                 path("out").display()
             ),
         ] {
-            preview(&line);
+            let history = DefaultHistory::new();
+            let _ = Live::default().hint(&line, line.len(), &Context::new(&history));
         }
         assert!(!path("ran").exists() && !path("out").exists());
         assert_eq!(fs::metadata(&victim).unwrap().permissions().mode(), mode);
