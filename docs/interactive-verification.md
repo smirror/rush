@@ -8,7 +8,7 @@
 
 - `tab_is_line_local_but_replaces_at_a_buffer_byte_offset` は Unicode を含む先行行、閉じた式、後続行のあるカーソル位置、引用、コメント、値、式の接尾辞、候補なしの組み合わせを検証。
 - [対話試験](../tests/interactive_pty.py) `multiline_tab` は隔離 HOME で通常行と閉じた式に続くファジー補完、先行行の実行結果、転送先 `result).text()` の完全一致、確定前と隣の既存ファイルの無変更を確認した。単一・二重引用内、閉じた式の末尾で Tab を押しても入力値は変わらなかった。
-- macOS は fmt、check、Clippy、Rust **66 件**（33+4+12+9+8）、Linux は Rust **65 件**（32+4+12+9+8）合格。両 OS の debug / release ビルドと全 7 PTY、Linux の両版のスクリプトが合格。下記のローカルイメージと依存のみを使い、ネットワークを遮断。試験領域とコンテナの消失、Docker Desktop の停止を確認した。性能と画像の実端末確認はこの修正では再測定していない。
+- macOS は fmt、check、Clippy、Rust **66 件**（33+4+12+9+8）、Linux は Rust **65 件**（32+4+12+9+8）合格。両 OS の debug / release ビルドと全 7 PTY、Linux の両版のスクリプトが合格。下記のローカルイメージと依存のみを使い、ネットワークを遮断。試験領域とコンテナの消失、Docker Desktop の停止を確認した。[最終版の性能](interactive-performance.md)は再測定し、起動中央値は既定で 4.6579 ms と未達。画像描画には変更がないため、実端末については下記の既測定結果を用いた。
 
 ## コマンド式の監査指摘に対する修正と検証（`db1ed74`）
 
