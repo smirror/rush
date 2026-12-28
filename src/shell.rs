@@ -14,12 +14,36 @@ use rustyline::{error::ReadlineError, history::DefaultHistory, Editor};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Write},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::process::CommandExt,
+    },
     path::PathBuf,
 };
 
 /// 実行エラー時にも端末をシェルへ戻す。
 struct Terminal(Option<Pid>);
 impl Terminal {
+    // グループ先頭の子が exec 前に端末を取得する。親側で spawn 後に
+    // 切り替えると、先に read に入った子が SIGTTIN で停止し得る。
+    fn prepare(&self, command: &mut std::process::Command) -> io::Result<()> {
+        if self.0.is_none() {
+            return Ok(());
+        }
+        let tty = io::stdin().as_fd().try_clone_to_owned()?;
+        // SAFETY: process_group(0) 適用後、子では async-signal-safe な
+        // getpid と tcsetpgrp のみを呼ぶ。tty は exec 時に自動で閉じる。
+        unsafe {
+            command.pre_exec(move || {
+                if nix::libc::tcsetpgrp(tty.as_raw_fd(), nix::libc::getpid()) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(())
+    }
+
     fn give(&self, pgid: Pid) {
         if self.0.is_some() {
             if let Err(e) = tcsetpgrp(io::stdin(), pgid) {
@@ -217,8 +241,8 @@ impl Shell {
             return self.builtin(&plan.commands[0]);
         }
         let tty = Terminal(if plan.background { None } else { self.terminal });
-        let job = match runtime::launch(&plan.commands, line, plan.background, None, |pgid| {
-            tty.give(pgid)
+        let job = match runtime::launch(&plan.commands, line, plan.background, None, |cmd| {
+            tty.prepare(cmd)
         }) {
             Ok(job) => job,
             Err(e) => {

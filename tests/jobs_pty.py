@@ -102,6 +102,27 @@ def jobs(fd, command, until):
     print('PASS: & jobs wait reaping, Ctrl-Z bg fg Ctrl-C and terminal recovery')
 
 
+def readers(fd, command, until):
+    # Fail if the very first user-space action sees a background process group.
+    for number, suffix in enumerate(['', ' | cat | cat'], 1):
+        command(f"'{sys.executable}' -u reader.py{suffix}", False)
+        until(b'foreground-ready\r\n')
+        os.write(fd, b'first\r')
+        until(b'read:first\r\n')
+        os.write(fd, b'\x1a')
+        until(b'%> ')
+        assert f'[{number}] Stopped' in command('jobs')
+        command(f'fg {number}', False)
+        until(b'reading-again\r\n')
+        os.write(fd, b'second\r')
+        until(b'read:second\r\n')
+        os.write(fd, b'\x04')
+        until(b'%> ')
+        assert 'reader.py' not in command('jobs')
+        assert 'after-reader' in command('echo after-reader')
+    print('PASS: foreground stdin before/after Ctrl-Z and fg, single and three stages')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-jobs-') as home:
         (Path(home) / 'worker.py').write_text(
@@ -109,4 +130,12 @@ if __name__ == '__main__':
             "print('terminal-ready')\nwhile True: signal.pause()\n"
         )
         session(home, jobs)
+        (Path(home) / 'reader.py').write_text(
+            "import os, signal, sys\n"
+            "assert os.tcgetpgrp(0) == os.getpgrp()\n"
+            "signal.signal(signal.SIGCONT, lambda *_: print('reading-again'))\n"
+            "print('foreground-ready')\n"
+            "for line in sys.stdin: print('read:' + line.strip())\n"
+        )
+        session(home, readers)
     assert not Path(home).exists()

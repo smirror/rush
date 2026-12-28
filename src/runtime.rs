@@ -169,6 +169,7 @@ fn stage(
     last: bool,
     background: bool,
     capture: Option<&(PipeWriter, PipeWriter)>,
+    prepare: &impl Fn(&mut Process) -> io::Result<()>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
     let mut p = Process::new(&cmd.program);
     p.args(&cmd.args)
@@ -193,6 +194,9 @@ fn stage(
         (Some(r), Some(w.into()))
     };
     redirect(cmd, &mut p, output)?;
+    if group.is_none() {
+        prepare(&mut p)?;
+    }
     // Child は下の waitpid で回収するため、ここでは待たない。
     let child = p.spawn()?;
     Ok((Pid::from_raw(child.id() as i32), next))
@@ -203,7 +207,7 @@ pub fn launch(
     label: &str,
     background: bool,
     capture: Option<&(PipeWriter, PipeWriter)>,
-    mut started: impl FnMut(Pid),
+    prepare: impl Fn(&mut Process) -> io::Result<()>,
 ) -> io::Result<Job> {
     let mut children = Vec::new();
     let mut input = None;
@@ -215,12 +219,10 @@ pub fn launch(
             index + 1 == commands.len(),
             background,
             capture,
+            &prepare,
         );
         match result {
             Ok((pid, next)) => {
-                if index == 0 {
-                    started(pid);
-                }
                 children.push(pid);
                 input = next;
             }
@@ -291,7 +293,7 @@ impl Capture {
         let (err, stderr) = io::pipe()?;
         let out = collect(out);
         let err = collect(err);
-        let job = launch(commands, label, true, Some(&(stdout, stderr)), |_| {})?;
+        let job = launch(commands, label, true, Some(&(stdout, stderr)), |_| Ok(()))?;
         Ok(Self {
             job,
             start,
