@@ -1,14 +1,16 @@
 //! Prompt information is collected before readline, never in the editor.
 use nix::{
+    errno::Errno,
+    poll::{poll, PollFd, PollFlags},
     sys::signal::{killpg, Signal},
     unistd::Pid,
 };
 use std::{
     collections::VecDeque,
-    io::Read,
-    os::unix::process::CommandExt,
+    io::{ErrorKind, Read},
+    os::{fd::AsFd, unix::process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -50,7 +52,7 @@ impl Visits {
 // Explicit opt-in only. Do not use the shell's configurable PATH, user Git
 // configuration, prompts, network protocols, optional index writes or hooks.
 fn git(args: &[&str]) -> Option<(i32, Vec<u8>)> {
-    let mut child = Command::new("/usr/bin/git")
+    let child = Command::new("/usr/bin/git")
         .env_clear()
         .envs([
             ("PATH", "/usr/bin:/bin"),
@@ -75,23 +77,50 @@ fn git(args: &[&str]) -> Option<(i32, Vec<u8>)> {
         .stdout(Stdio::piped())
         .spawn()
         .ok()?;
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code()?,
-            Ok(None) if start.elapsed() < Duration::from_millis(400) => {
-                std::thread::sleep(Duration::from_millis(2))
-            }
-            _ => {
-                let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
-                let _ = child.wait();
-                return None;
-            }
+    collect(child, Duration::from_millis(400))
+}
+
+const PREFIX_LIMIT: usize = 4096;
+
+// Drain even after the prefix is full: waiting for exit first can block Git
+// on a full pipe. One deadline covers output, EOF and process termination.
+fn collect(mut child: Child, budget: Duration) -> Option<(i32, Vec<u8>)> {
+    let deadline = Instant::now() + budget;
+    let result = drain(&mut child, deadline);
+    if result.is_none() {
+        let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
+        let _ = child.wait();
+    }
+    result
+}
+
+fn drain(child: &mut Child, deadline: Instant) -> Option<(i32, Vec<u8>)> {
+    let mut stdout = child.stdout.take()?;
+    let mut prefix = Vec::with_capacity(PREFIX_LIMIT);
+    let mut chunk = [0; 16384];
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let mut fds = [PollFd::new(stdout.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut fds, u16::try_from(remaining.as_millis()).ok()?) {
+            Err(Errno::EINTR) => continue,
+            Err(_) | Ok(0) => return None,
+            Ok(_) => (),
         }
-    };
-    let mut buf = vec![];
-    child.stdout.take()?.take(4096).read_to_end(&mut buf).ok()?;
-    Some((status, buf))
+        match stdout.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => prefix.extend_from_slice(&chunk[..n.min(PREFIX_LIMIT - prefix.len())]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        if let Some(status) = child.try_wait().ok()? {
+            // A signal is neither config's exit 1 nor status's exit 0.
+            return Some((status.code().unwrap_or(-1), prefix));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(2)));
+    }
 }
 
 pub fn git_label() -> Option<String> {
@@ -129,5 +158,42 @@ pub fn git_label() -> Option<String> {
             dirty = true;
         }
     }
+    // A truncated header alone is not evidence of a clean worktree.
+    if !dirty && output.len() == PREFIX_LIMIT {
+        return None;
+    }
     Some(format!("[{}{}] ", branch?, if dirty { "*" } else { "" }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_output_is_bounded_and_timeout_discards_partial_results() {
+        for (script, expected) in [
+            ("printf topic; exit 1", Some((1, b"topic".to_vec()))),
+            (
+                "/usr/bin/printf '%0100000d' 0",
+                Some((0, vec![b'0'; PREFIX_LIMIT])),
+            ),
+            ("printf partial; exec /bin/sleep 5", None),
+            ("exec 1>&-; exec /bin/sleep 5", None),
+        ] {
+            let child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            assert_eq!(
+                collect(child, Duration::from_millis(400)),
+                expected,
+                "{script}"
+            );
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
+    }
 }

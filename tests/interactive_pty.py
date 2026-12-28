@@ -3,6 +3,7 @@ import os
 import fcntl
 import struct
 import termios
+import time
 from pathlib import Path
 import tempfile
 import subprocess
@@ -124,7 +125,11 @@ def navigation(home):
     (root / 'gone').mkdir()
     (root / '.rushrc').write_text("prompt 'okay%> ' 'oops%> '\n")
     env = dict(HOME=home, GIT_CONFIG_NOSYSTEM='1', PATH='/usr/bin:/bin')
-    subprocess.run(['/usr/bin/git', 'init', '-q', '-b', 'topic'], cwd=repo, env=env, check=True)
+
+    def git(*args, data=None):
+        return subprocess.check_output(['/usr/bin/git', *args], cwd=repo, env=env, input=data)
+
+    git('init', '-q', '-b', 'topic')
 
     def check(fd, command, until):
         assert '[topic' not in command('gitprompt on')
@@ -136,6 +141,28 @@ def navigation(home):
         assert '[topic' not in command('jump 1')
         assert 'repo' in command('dirs')
         assert '[topic*]' in command('jump repo')
+        # Use a single empty blob and many index entries, not thousands of files.
+        blob = git('hash-object', '-w', '--stdin', data=b'').strip()
+        entries = b''.join(b'100644 ' + blob + b'\t' + b'x' * 180 + str(i).encode() + b'\n'
+                           for i in range(4096))
+        git('update-index', '--index-info', data=entries)
+        size = len(git('status', '--porcelain=v2', '--branch', '--untracked-files=normal',
+                       '--ignore-submodules=all', '--no-renames'))
+        assert size > 1024 * 1024, size
+        start = time.monotonic()
+        label = command('echo large')
+        elapsed = (time.monotonic() - start) * 1000
+        print(f'Git status: {size} bytes, prompt in {elapsed:.1f} ms, dirty={"[topic*] okay" in label}')
+        assert '[topic*] okay' in label, repr(label[-100:])
+        git('config', 'filter.example.clean', 'cat')
+        assert '[topic' not in command('echo filter')
+        git('config', '--unset', 'filter.example.clean')
+        config = repo / '.git' / 'config'
+        saved = config.read_bytes()
+        config.write_bytes(saved + b'\n[invalid\n')
+        assert '[topic' not in command('echo broken')
+        config.write_bytes(saved)
+        assert '[topic*] okay' in command('echo restored')
         assert '[topic' not in command('gitprompt off')
         command('cd ../gone')
         command('cd ..')
