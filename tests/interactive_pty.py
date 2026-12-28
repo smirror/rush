@@ -81,6 +81,42 @@ def expression_paths(home):
     print('PASS: expression Tab preserves literal parentheses, exact redirect and existing sibling')
 
 
+def multiline_tab(home):
+    root = Path(home)
+    source = root / 'Winter Sun | Moon'
+    source.write_bytes(b'multiline completion\n')
+    target = root / 'result).text()'
+    sibling = root / 'result'
+    target.write_bytes(b'untouched')
+    sibling.write_bytes(b'original')
+
+    def check(fd, command, until):
+        for prior in ['echo one', 'let first = (echo 猫).text()']:
+            os.write(fd, (prior + '\ncat ,wsm\t').encode())
+            until(rb'cat Winter\ Sun\ \|\ Moon')
+            output = command('')
+            assert 'multiline completion' in output, repr(output[-120:])
+            if prior.startswith('echo'):
+                assert 'one' in output
+            else:
+                assert '猫' in command('echo $first')
+        os.write(fd, b'echo first\necho exact >,rtxt\t')
+        until(rb'echo exact >result\).text\(\)')
+        assert target.read_bytes() == b'untouched'
+        assert 'first' in command('')
+        assert target.read_bytes() == b'exact\n'
+        assert sibling.read_bytes() == b'original'
+        for quote in ["'", '"']:
+            # A Tab with no candidates must not add the first command name.
+            output = command(f'echo before\nlet quoted = {quote}abc\txyz{quote}\necho $quoted')
+            assert 'abcxyz\r\n' in output, repr(output[-180:])
+        output = command('let after = (echo unchanged).text()\t\necho $after')
+        assert 'unchanged\r\n' in output, repr(output[-180:])
+        assert 'unknown' in command('echo first\necho ,unknown\t')
+    session(home, check)
+    print('PASS: multiline Tab uses the cursor line; redirects and quoted values remain literal')
+
+
 def navigation(home):
     root = Path(home)
     repo = root / 'repo'
@@ -170,6 +206,8 @@ if __name__ == '__main__':
         search(home)
     with tempfile.TemporaryDirectory(prefix='rush-expression-') as home:
         expression_paths(home)
+    with tempfile.TemporaryDirectory(prefix='rush-multitab-') as home:
+        multiline_tab(home)
     with tempfile.TemporaryDirectory(prefix='rush-nav-') as home:
         navigation(home)
     with tempfile.TemporaryDirectory(prefix='rush-lines-') as home:

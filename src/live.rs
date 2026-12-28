@@ -66,7 +66,8 @@ impl Hinter for Live {
             line
         };
         let text = match self.scan(line, false, start) {
-            Ok(edit) => edit.summary,
+            Ok(Some(edit)) => edit.summary,
+            Ok(None) => String::new(),
             Err(Issue::Syntax(at, reason)) => {
                 let column = line[..at].chars().count() + 1;
                 format!("{column}文字目: {reason}")
@@ -134,7 +135,10 @@ impl Completer for Live {
         {
             return Ok((pos, vec![]));
         }
-        let Ok(mut edit) = self.scan(&line[..pos], true, start) else {
+        // Rustyline passes the entire buffer and expects an absolute byte
+        // offset back. Only the current statement determines Tab candidates.
+        let current = line[..pos].rsplit('\n').next().unwrap_or_default();
+        let Ok(Some(mut edit)) = self.scan(current, true, start) else {
             return Ok((pos, vec![]));
         };
         edit.stage.expand(&self.aliases);
@@ -174,7 +178,12 @@ impl Completer for Live {
         let mut seen = std::collections::HashSet::new();
         matches.retain(|name| seen.insert(name.clone()));
         crate::completion::rank(edit.prefix, &mut matches);
-        Ok((pos - edit.prefix.len(), matches))
+        let start = if matches.is_empty() {
+            pos
+        } else {
+            pos - edit.prefix.len()
+        };
+        Ok((start, matches))
     }
 }
 
@@ -263,21 +272,31 @@ impl Live {
         edit.stage.output()
     }
     // 1 回の呼び出しで完結させる。次の編集に持ち越す仕事も結果もない。
-    fn scan<'a>(&self, line: &'a str, tab: bool, start: Instant) -> Result<Edit<'a>, Issue> {
+    // None is not an empty command: values, comments and expression suffixes
+    // must not offer the full command list or trigger PATH discovery.
+    fn scan<'a>(
+        &self,
+        line: &'a str,
+        tab: bool,
+        start: Instant,
+    ) -> Result<Option<Edit<'a>>, Issue> {
         if line.len() > MAX_BYTES {
             return Err(Issue::Limit);
         }
         if let Some(at) = line.find('\0') {
             return Err(Issue::Syntax(at, "NUL 文字は使えません"));
         }
+        if line.trim_start().starts_with('#') {
+            return Ok(None);
+        }
         let Some((command, capture)) = crate::language::editing_command(line) else {
-            return Ok(Edit::default());
+            return Ok(None);
         };
         // Never apply an edit to a prefix inside an already closed expression
         // when the cursor is in its .field() suffix or block delimiter.
         let offset = command.as_ptr() as usize - line.as_ptr() as usize;
         if tab && offset + command.len() != line.len() {
-            return Ok(Edit::default());
+            return Ok(None);
         }
         let mut edit = Edit {
             capture,
@@ -385,7 +404,7 @@ impl Live {
                 }
             }
         }
-        Ok(edit)
+        Ok(Some(edit))
     }
 }
 
@@ -825,6 +844,55 @@ mod tests {
         assert!(tab("mystery 7").1.is_empty());
         assert!(tab("rm 'a|ch").1.is_empty());
         assert!(live.complete("chmod", 2, &ctx).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn tab_is_line_local_but_replaces_at_a_buffer_byte_offset() {
+        let live = Live::default();
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        for prior in [
+            "",
+            "echo 猫\n",
+            "let x = (echo one).text()\n",
+            "let x = 'one'\n",
+        ] {
+            for (prefix, token, suffix, expected) in [
+                ("", "ch", "", "chmod"),
+                ("", ",chmd", "\necho next", "chmod"),
+                ("let x = spawn ", "ch", " | cat", "chmod"),
+                ("echo 猫 >", ".", "\necho next", "./"),
+            ] {
+                let input = format!("{prior}{prefix}{token}{suffix}");
+                let pos = input.len() - suffix.len();
+                let (start, candidates) = live.complete(&input, pos, &ctx).unwrap();
+                assert_eq!(start, prior.len() + prefix.len(), "{input:?}");
+                assert_eq!(candidates, [expected], "{input:?}");
+            }
+            for input in [
+                "let x = 'abc",
+                "let x = \"ch",
+                "let x = 'abc'",
+                "let x = (echo ch).text()",
+                "let x = (echo ch).te",
+                "let x = $val",
+                "let x = await job",
+                "if x == ch",
+                "fn ch",
+                "for x in list",
+                "cat 'ch",
+                "cat \"ch",
+                "# ch",
+                ",zzzxq",
+            ] {
+                let line = format!("{prior}{input}");
+                assert_eq!(
+                    live.complete(&line, line.len(), &ctx).unwrap(),
+                    (line.len(), vec![]),
+                    "{line:?}"
+                );
+            }
+        }
     }
 
     #[test]
