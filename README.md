@@ -26,6 +26,18 @@ if result.status == 0 {
 
 `exit` または空行で Ctrl+D を入力して終了する。対話履歴は `~/.rush_history` に保存する。入力を履歴に残したくないデータは直接貼り付けず、ファイル指定を使う。
 
+## 日常の操作
+
+`ls -la` と入力すると、隠しファイルを含む詳細表示であることを実行前に説明する。Ctrl+U で入力を消せる。`la` を使うには次を設定する。
+
+```text
+alias la='ls -la'
+la src | grep rs
+ls src/*.rs
+```
+
+次回も使う設定は `~/.rushrc` に 1 行ずつ書く。zsh の設定は自動では読み込まない。[日常の設定と操作](docs/daily.md)で PATH、環境変数、実在するファイルの Tab 補完、`suggest on`、`prompt` の例を確認できる。
+
 ## コマンドとジョブ
 
 - 外部コマンド間の `|` はバイト列を逐次渡す。`<`、`>`、`>>`、`2>`、`2>>`、`2>&1` を指定できる。転送先は左から順に適用する。
@@ -40,14 +52,14 @@ if result.status == 0 {
 |---|---|
 | 入力中に作用や引数候補を見る | [説明と Tab 補完](docs/live.md)。`chmod 755 src` と入力し、**実行せず Ctrl+U で消す** |
 | コマンドを非同期実行する、JSON を読む | [関数・spawn・await・cancel・結果 API](docs/language.md) |
-| 結果を固定・比較・再利用する、PNG を入力する | [ワークスペース](docs/workspace.md) |
+| 結果を `compare --side` で並べる、ファイルや macOS のクリップボードから PNG を入力する | [ワークスペース](docs/workspace.md) |
 | 既存の sh スクリプトを移行する | [rush-migrate](docs/migration.md)。まず `cargo run --bin rush-migrate -- example.sh` で差分を確認 |
 
-POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `bash script.sh` で実行する。`*` によるファイル名展開や `;` での文の連結はサポートしない。未引用の `$name` は 1 語全体の場合だけ展開し、`"$name"` は文字列として渡す。
+POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `bash script.sh` で実行する。未引用の引数で `*` と `?` を展開する。一致しない場合はエラー。`**` と `;` での文の連結は未対応。未引用の `$name` は 1 語全体の場合だけ展開し、`"$name"` は文字列として渡す。
 
 ## 開発
 
-[設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [性能の測定方法](docs/performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
+[設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [日常操作の性能測定](docs/daily-performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
 
 ```sh
 cargo fmt --all --check
