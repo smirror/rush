@@ -2,13 +2,19 @@
 
 変更前 `00233d7`、実装 `d7c109c`。これは [Phase 5〜7 の結果](daily-verification.md) とは別の検証である。`f31b1fd`（実装・試験は `d7c109c` と同じ）で Linux の実行を確認した。macOS の既定起動は初回 61 回で 4.1990 ms、追加確認では 3 セット各 61 回とも中央値が 4 ms 以下だった。 [操作ガイド](interactive.md)と[測定条件・結果](interactive-performance.md)を参照。
 
+## 大量の変更がある場合の Git 表示（`0fc00b8`）
+
+- [隔離 PTY](../tests/interactive_pty.py) の `navigation` で `topic` ブランチに 4,096 件の長いパスを `git update-index --index-info` で登録し、状態出力 1,219,549 バイトを確認。修正前は Git がパイプへの書き込みを完了できず、415.9 ms 後に `[topic*]` なしで戻った。修正後の全体試験では macOS 38.3 ms、Linux 10.7 ms で `[topic*]` が表示された（debug 各 1 例。反復比較は[性能記録](interactive-performance.md)）。外部フィルターの設定時と壊れた設定ではラベルが消え、正常な設定に戻すと再表示。入力中に状態が変化しても次のプロンプトまで反映されない。
+- [Git 取得](../src/navigation.rs) は既存の nix の `poll` 機能を使い、子の実行中に標準出力を読み、先頭 4 KiB 以外を捨てる。出力待ち、読取、EOF 後の終了待ちに共通の期限を使い、失敗時はプロセスグループを停止し子を回収する。`git_output_is_bounded_and_timeout_discards_partial_results` で非ゼロ終了、100,000 バイト出力の保持上限、一部出力後と出力を閉じた後の停止でタイムアウト時に結果を返さないことを確認。
+- macOS fmt、check、Clippy、Rust **67 件**（34+4+12+9+8）、Linux Rust **66 件**（33+4+12+9+8）、両 OS の全 7 PTY と debug / release ビルド、Linux 両版のスクリプト照合に合格。下記と同じネットワーク遮断条件で、依存の追加取得なし。Docker Desktop 停止、コンテナ・一時領域消失を確認。表示処理のうち画像部分は変わらず、実端末の根拠は下記の実測を使用。
+
 ## 複数行の Tab 補完と候補の抑止（`1cd98b8`）
 
 修正前に `let x = 'abc` でコマンド候補が返ることと、`echo one` → Ctrl+J → `cat ,wsm` の Tab が完了しないことを再現した。[入力支援](../src/live.rs)では、カーソル行の先頭からカーソルまでだけを解析し、置換位置はバッファ全体でのバイト位置として返す。補完対象外の式を空のコマンドと区別し、候補生成前に戻る。
 
 - `tab_is_line_local_but_replaces_at_a_buffer_byte_offset` は Unicode を含む先行行、閉じた式、後続行のあるカーソル位置、引用、コメント、値、式の接尾辞、候補なしの組み合わせを検証。
 - [対話試験](../tests/interactive_pty.py) `multiline_tab` は隔離 HOME で通常行と閉じた式に続くファジー補完、先行行の実行結果、転送先 `result).text()` の完全一致、確定前と隣の既存ファイルの無変更を確認した。単一・二重引用内、閉じた式の末尾で Tab を押しても入力値は変わらなかった。
-- macOS は fmt、check、Clippy、Rust **66 件**（33+4+12+9+8）、Linux は Rust **65 件**（32+4+12+9+8）合格。両 OS の debug / release ビルドと全 7 PTY、Linux の両版のスクリプトが合格。下記のローカルイメージと依存のみを使い、ネットワークを遮断。試験領域とコンテナの消失、Docker Desktop の停止を確認した。[最終版の性能](interactive-performance.md)は再測定し、起動中央値は既定で 4.6579 ms と未達。画像描画には変更がないため、実端末については下記の既測定結果を用いた。
+- macOS は fmt、check、Clippy、Rust **66 件**（33+4+12+9+8）、Linux は Rust **65 件**（32+4+12+9+8）合格。両 OS の debug / release ビルドと全 7 PTY、Linux の両版のスクリプトが合格。下記のローカルイメージと依存のみを使い、ネットワークを遮断。試験領域とコンテナの消失、Docker Desktop の停止を確認した。[この版の性能](interactive-performance.md)は再測定し、起動中央値は既定で 4.6579 ms と未達。画像描画には変更がないため、実端末については下記の既測定結果を用いた。
 
 ## コマンド式の監査指摘に対する修正と検証（`db1ed74`）
 
