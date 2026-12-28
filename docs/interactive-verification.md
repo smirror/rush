@@ -1,6 +1,6 @@
 # Phase 8〜10 の検証記録
 
-変更前 `00233d7`、実装 `d7c109c`。これは [Phase 5〜7 の結果](daily-verification.md) とは別の検証である。**起動 4 ms 以下は未達。Linux の今回のビルドと実行は未確認。** [操作ガイド](interactive.md)と[測定条件・結果](interactive-performance.md)を参照。
+変更前 `00233d7`、実装 `d7c109c`。これは [Phase 5〜7 の結果](daily-verification.md) とは別の検証である。`f31b1fd`（実装・試験は `d7c109c` と同じ）で Linux の実行を確認した。macOS の既定起動は初回 61 回で 4.1990 ms、追加確認では 3 セット各 61 回とも中央値が 4 ms 以下だった。 [操作ガイド](interactive.md)と[測定条件・結果](interactive-performance.md)を参照。
 
 ## macOS arm64
 
@@ -35,6 +35,19 @@ cargo build --offline --release --bins
 - 同じアプリで画像プロトコルを無効にした条件は桃 0 / 緑 2 画素、OCR で `PNG`、`text only`、`FINISHED` を確認。寸法の OCR は失敗したので、同じ試験窓の表示バッファから左右ラベルと `PNG 96x48` を別途確認した。別アプリや Kitty の実描画を主張しない。
 - 初回は終了直後の一時ウィンドウが残ったため、識別子を照合して終了を確認し、短時間で終了したセッションの警告を避けるため表示保持時間を延長した。比較画像の出力待ちも事前確認の PTY を並行して読み取るよう修正した。画像 3 条件は一括実行時、代替表示は OCR と画面バッファの判定を分けた後に単独で合格。後者の変更後に全条件を一括では再実行していない。試験窓と専用の一時ディレクトリの消失を確認した。
 
-## Linux の再検証条件
+## Linux の再検証（`f31b1fd`）
 
-既存の Docker Desktop のローカル `rust:bookworm` と一時的な Cargo キャッシュを使う計画。ホストのキャッシュには `Cargo.lock` が指定する `linux-raw-sys 0.12.1` がない。取得許可または対応するローカルアーカイブが必要。Linux 用依存を揃えた後、チェックサムを照合し、ネットワークを遮断してビルド・Rust テスト・全 PTY とスクリプトを実行する。前回の Linux 合格を代用しない。
+Linux 7.0.14-linuxkit aarch64、rustc 1.100.1、Git 2.39.5、Python 3.11.2。Docker Desktop にある公式 `rust:bookworm`（`sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d`）を利用した。今回の許可を得て不足していた `linux-raw-sys 0.12.1` だけを crates.io から一時取得し、手元のキャッシュからのコピーも含めて `Cargo.lock` の SHA-256 と照合した。
+
+`Cargo.toml`、`Cargo.lock`、`src`、`tests` と一時依存キャッシュだけを読み取り専用で渡し、コンテナ内にコピーした。`--network none --pull=never --rm` と `CARGO_NET_OFFLINE=true` で次を実行した。
+
+```sh
+cargo build --locked --offline --bins
+cargo test --locked --offline
+for t in tests/*_pty.py; do timeout 45s python3 -B "$t" || exit 1; done
+cargo build --release --bins --locked --offline
+```
+
+- Rust 60 件合格（本体 28、移行ツール 4、言語 11、移行比較 9、実行 8）。ペーストボード専用の macOS 試験は対象外。`/bin/zsh` がないため、移行比較内の zsh 実行部分は macOS の結果のみ。sh の実行比較と zsh の拒否診断は Linux でも検証した。
+- 上表の全 7 本の PTY が合格。`let result = printf 'from linux' | cat`、`let text = result.text()`、`echo $text` の 3 行を保存して debug / release で実行し、いずれも出力は `from linux` と一致。Linux の GUI 描画試験ではない。
+- コンテナの終了コード 0、一時 HOME を含む試験領域とコンテナの消失、実行中コンテナ 0 件を確認し Docker Desktop を停止した。
