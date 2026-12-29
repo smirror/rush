@@ -42,6 +42,18 @@ fn simple(text: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 
+pub fn validate_alias(cmd: &Command) -> Result<(), String> {
+    if cmd.program == "alias" {
+        if cmd.first_list.is_some() {
+            return Err("別名の定義にリスト展開は使えません".into());
+        }
+        if cmd.args.len() == 1 && !cmd.literal_alias {
+            return Err("alias NAME=... は直接記述してください。値を渡す場合は alias NAME COMMAND ARG ... を使います".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn directive(name: &str) -> bool {
     matches!(
         name,
@@ -149,6 +161,7 @@ impl Settings {
                 }
             }
             "alias" => {
+                validate_alias(cmd)?;
                 let (name, argv) = match args {
                     [spec] => {
                         let (name, value) = spec
@@ -217,6 +230,7 @@ impl Settings {
 // 一段だけ展開。引数に含まれる空白や演算子は構文として再解釈しない。
 pub fn expand(aliases: &Aliases, cmd: &mut Command) {
     if let Some(words) = aliases.get(&cmd.program) {
+        cmd.literal_alias = false;
         cmd.clipboard_request = false;
         cmd.session_request = false;
         cmd.program.clone_from(&words[0]);

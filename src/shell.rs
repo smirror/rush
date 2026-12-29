@@ -612,9 +612,7 @@ impl Shell {
             vars.reject_function(&cmd.program)?;
             settings::expand(&self.settings.aliases, cmd);
             vars.reject_function(&cmd.program)?;
-            if cmd.program == "alias" && cmd.first_list.is_some() {
-                return Err("別名の定義にリスト展開は使えません".into());
-            }
+            settings::validate_alias(cmd)?;
         }
         Ok((resolved, inputs))
     }

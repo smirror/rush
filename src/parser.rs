@@ -21,6 +21,7 @@ pub struct Command<T = String> {
     // Even a list of length one must not become an executable name.
     pub first_list: Option<usize>,
     // 展開後の argv だけではファイル名と明示操作を区別できない。
+    pub literal_alias: bool,
     pub clipboard_request: bool,
     pub session_request: bool,
     pub redirects: Vec<Redirect<T>>,
@@ -73,6 +74,10 @@ impl Pipeline<Word> {
         };
         let mut commands = Vec::with_capacity(self.commands.len());
         for cmd in self.commands {
+            // Only source syntax, never an expanded or forwarded value, may
+            // request parsing the legacy alias NAME='command args' mini-language.
+            let literal_alias = cmd.program.value == "alias"
+                && matches!(&cmd.args[..], [spec] if spec.value.split_once('=').is_some_and(|(name,_)| crate::language::identifier(name).is_ok()) && (spec.literal || !spec.value.contains(['*','?'])));
             let clipboard_request = !cmd.program.literal
                 && cmd.program.value == "image"
                 && matches!(&cmd.args[..], [_, flag] if !flag.literal && flag.value=="--clipboard");
@@ -119,6 +124,7 @@ impl Pipeline<Word> {
             }
             commands.push(Command {
                 first_list,
+                literal_alias,
                 bytes: cmd.bytes,
                 clipboard_request,
                 session_request,

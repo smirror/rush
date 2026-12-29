@@ -132,6 +132,71 @@ def provenance(root):
     print('PASS spread cannot select pin command; PTY static, conflicting, unknown, downstream, function stdin')
 
 
+def alias_values(root):
+    tool(root,'record',r'''printf '%s\0' "$@" >> args''')
+    for name in ['wrong','say']:
+        tool(root,name,'echo '+name+' >> wrong_call')
+    # NAME=... parses literal source only. A resolved value must not become
+    # alias source even after forwarding through another alias or a function.
+    base="let label = 'two words'\nlet spec = ++ 'say=record ' $label\n"
+    for definition in [
+        'alias $spec',
+        "let value = 'say=wrong'\nalias $value",
+        'pin text printf %s $spec\nalias @text',
+        "alias make='alias'\nmake $spec",
+        "alias make alias $spec\nmake",
+        'fn make x {\nalias $x\n}\nmake spec',
+        "let cmd = 'alias'\n$cmd $spec",
+    ]:
+        r=run(root,base+definition+'\nsay')
+        assert r.returncode==2 and b'alias NAME=' in r.stderr,(definition,r)
+        assert not (root/'args').exists() and not (root/'wrong_call').exists()
+    for definition in ["alias say='record \"two words\"'",'alias say record $label',
+                       "alias say record 'two words'"]:
+        r=run(root,base+definition+'\nsay')
+        assert not r.returncode,r
+    assert (root/'args').read_bytes()==b'two words\0'*3
+    assert not (root/'wrong_call').exists()
+    print('PASS only literal alias specs are parsed, dynamic argv stays one argument')
+
+
+def pending_preview(root):
+    for name in ['tee','cat','jq','wrong']:
+        tool(root,name,'echo '+name+' >> launched')
+    (root/'.rushrc').write_text("path prepend .\nalias match='tee -a'\n")
+    def check(fd,command,until):
+        def preview(source,expected,excluded,ctrl_j=False):
+            if ctrl_j:
+                prefix,final=source.rsplit('\n',1)
+                os.write(fd,(prefix+'\n').encode())
+                source=final
+            os.write(fd,b'\x1b[200~'+source.encode()+b'\x1b[201~')
+            shown=until(expected.encode())
+            os.write(fd,b'\x03')
+            shown+=until(b'\x1b[?2004l')
+            until(b'%> ')
+            for bad in excluded:
+                assert bad.encode() not in shown,(source,bad,shown[-200:])
+        preview("let r = tee 'log'",'stdin=null',['stdin=不明'])
+        preview('match log','表示と追記',['表示と上書き'])
+        for prefix,call in [
+            ('fn tee path {\ncat <<< @rows\n}',"let r = tee 'log'"),
+            ("alias tee='cat'","let r = tee 'log'"),
+            ("alias match='tee'",'match log'),
+            ("alias jq='wrong'",'jq . | jq .'),
+            ("fn jq {\nwrong\n}",'let r = spawn jq'),
+        ]:
+            preview(prefix+'\n'+call,'stdin=不明',['表示と上書き','表示と追記','stdin=null','[JSON]'],True)
+        preview("alias tee='cat' && tee log",'先行コマンドが未確定',['表示と上書き'])
+        # Cancellation must leave the original snapshot intact.
+        preview('match log','表示と追記',['表示と上書き'])
+        preview("let r = tee 'log'",'stdin=null',['stdin=不明'])
+        assert 'alive' in command('echo alive')
+    session(str(root),check)
+    assert not (root/'launched').exists() and not (root/'log').exists()
+    print('PASS Ctrl+J pending function/alias: no stale effect, stdin or downstream type, no launches')
+
+
 def byte_input(root):
     data=bytes(range(256))*4096+b'\n'
     (root/'data').write_bytes(data)
@@ -362,6 +427,6 @@ exec /bin/cat "$@"''')
 
 
 if __name__=='__main__':
-    for test in [dispatch,collisions,provenance,byte_input,spread,compose,failure,stream,workflow]:
+    for test in [dispatch,collisions,provenance,alias_values,pending_preview,byte_input,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

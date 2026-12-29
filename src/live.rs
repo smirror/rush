@@ -75,8 +75,18 @@ impl Hinter for Live {
         } else {
             line
         };
+        // The session snapshot predates both Ctrl+J lines and unfinished
+        // blocks from previous readline calls. Even an ordinary earlier call
+        // may change aliases. Never execute it or assume its effects here.
+        let pending = self.line_offset != 0 || buffer[..pos].contains('\n');
         let scan = self.scan(line, false, start);
         let mut text = match scan {
+            Ok(Some(edit)) if pending && !line.trim().is_empty() => {
+                format!(
+                    "先行行が未確定: 実行先・作用・出力型は不明、stdin=不明{}",
+                    edit.stage.redirects
+                )
+            }
             Ok(Some(edit)) => edit.summary,
             Ok(None) => String::new(),
             Err(Issue::Syntax(at, reason)) => {
@@ -248,6 +258,7 @@ struct Edit<'a> {
     redirect: Option<(&'static str, usize)>,
     capture: bool,
     indirect_input: bool,
+    pending_bindings: bool,
     prefix: &'a str,
 }
 
@@ -298,6 +309,12 @@ impl Live {
     }
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
         let name = &edit.stage.words[0];
+        if edit.pending_bindings {
+            edit.summary
+                .push_str("先行コマンドが未確定: 実行先・作用・出力型は不明");
+            edit.indirect_input = true;
+            return Stream::Unknown;
+        }
         if self.functions.contains(name) {
             edit.indirect_input |= upstream.is_none();
             edit.summary
@@ -438,6 +455,14 @@ impl Live {
                         }
                         if !tab {
                             let output = self.describe(&mut edit, upstream);
+                            if matches!(op, "&&" | "||")
+                                && (matches!(
+                                    edit.stage.words[0].as_str(),
+                                    "alias" | "unalias" | "reload"
+                                ) || edit.stage.dynamic == Some(0))
+                            {
+                                edit.pending_bindings = true;
+                            }
                             upstream = (op == "|").then_some(output);
                             edit.summary.push_str(&format!(" {op} "));
                         }
@@ -704,6 +729,42 @@ mod tests {
             .unwrap();
         assert_eq!(hint.completion(), None);
         hint.display().to_owned()
+    }
+
+    #[test]
+    fn pending_bindings_invalidate_command_and_capture_hints() {
+        let mut live = Live::default();
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        live.aliases
+            .insert("write".into(), vec!["tee".into(), "-a".into()]);
+        for (offset, buffer) in [
+            (0, "fn tee path {\ncat <<< @rows\n}\nlet r = tee 'log'"),
+            (0, "alias tee='cat'\nlet r = tee 'log'"),
+            (0, "unalias write\nlet r = write log"),
+            (0, "reload\nlet r = spawn write log"),
+            (0, "alias jq='cat'\njq . | jq ."),
+            (2, "let r = tee 'log'"),
+        ] {
+            live.line_offset = offset;
+            let hint = live.hint(buffer, buffer.len(), &ctx).unwrap();
+            assert!(
+                hint.display().contains("stdin=不明"),
+                "{buffer}: {}",
+                hint.display()
+            );
+            for wrong in ["stdin=null", "表示と追記", "表示と上書き", "[JSON]"] {
+                assert!(
+                    !hint.display().contains(wrong),
+                    "{buffer}: {}",
+                    hint.display()
+                );
+            }
+        }
+        live.line_offset = 0;
+        let line = "let r = write log";
+        let hint = live.hint(line, line.len(), &ctx).unwrap();
+        assert!(hint.display().contains("表示と追記") && hint.display().contains("stdin=null"));
     }
 
     #[test]
