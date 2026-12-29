@@ -29,6 +29,7 @@ wait-timeout = "0.2"
 
 [profile.release]
 panic = "abort"
+strip = "symbols"
 
 [profile.dev]
 panic = "abort"
