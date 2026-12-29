@@ -238,6 +238,26 @@ fn check_visits_unexecuted_branches_and_definitions() {
 }
 
 #[test]
+fn job_actions_only_in_direct_language_positions() {
+    for verb in ["await", "cancel"] {
+        for prefix in ["", "try: ", "if ", "let r = "] {
+            assert!(language::editing_job(&format!("{prefix}{verb} job"))
+                .unwrap()
+                .starts_with(verb));
+        }
+        for line in [
+            format!("./{verb} job"),
+            format!("let r = ({verb} job)"),
+            format!("let r = spawn {verb} job"),
+            format!("if {verb} == value {{"),
+            format!("{verb}　job"),
+        ] {
+            assert_eq!(language::editing_job(&line), None, "{line}");
+        }
+    }
+}
+
+#[test]
 fn preview_selects_the_same_command_as_the_evaluator() {
     for (statement, background) in [
         ("let x = rm -rf victim", false),

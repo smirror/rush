@@ -281,16 +281,55 @@ def builtins(root):
     print('PASS 18 builtin eligibility previews: direct, alias, capture, pipe and path')
 
 
+def job_preview(root):
+    tool(root,'echo','echo wrong >> launched')
+    tool(root,'sender','echo $$ > pending; exec sleep 25')
+    (root/'.rushrc').write_text('path prepend .\n')
+    def check(fd,command,until):
+        command('let job = spawn ./sender')
+        deadline=time.monotonic()+2
+        while not (root/'pending').exists() or not (root/'pending').read_text().strip():
+            assert time.monotonic()<deadline
+            time.sleep(.005)
+        for aliased in (False,True):
+            for verb,description in [('cancel','ジョブを中断・回収'),('await','ジョブの終了を待機')]:
+                if aliased:
+                    command('alias '+verb+' echo')
+                for prefix in ('','try: ','let result = ','if '):
+                    line=prefix+verb+' job'+(' {' if prefix=='if ' else '')
+                    os.write(fd,b'\x1b[200~'+line.encode()+b'\x1b[201~')
+                    shown=until(description.encode())
+                    os.write(fd,b'\x03')
+                    shown+=until(b'\x1b[?2004l')
+                    until(b'%> ')
+                    assert b'echo' not in shown and '引数を出力'.encode() not in shown,line
+                    os.kill(int((root/'pending').read_text()),0)
+        command('cancel job')
+        try:
+            os.kill(int((root/'pending').read_text()),0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError('actual cancel did not cancel job')
+        command('let job = spawn printf received')
+        command('let result = await job')
+        assert 'received' in command('printf %s $result.text()')
+    session(str(root),check)
+    assert not (root/'launched').exists()
+    print('PASS await/cancel before aliases in 16 unsubmitted previews, then actual cancel and await')
+
+
 def trailing(root):
     tool(root,'record',r'''printf '%s\0' "$@"; exit 37''')
-    for raw,expected in [('end\\ ',b'end '),('tab\\\t',b'tab\t'),('\\ ',b' '),('end\\  ',b'end '),('end\\\\ ',b'end\\'),("'a b '",b'a b ')]:
+    unicode_cases=[(text,text.encode()) for text in ['end\u3000','\u3000','\u3000file\u3000','end\u00a0','end\u2003\u3000','two\u3000words']]
+    for raw,expected in unicode_cases+[('end\\ ',b'end '),('tab\\\t',b'tab\t'),('\\ ',b' '),('end\\  ',b'end '),('end\\\\ ',b'end\\'),("'a b '",b'a b ')]:
         line='record fixed '+raw
         for prefix in ['', 'try: ', '  try:   ']:
             r=run(root,prefix+line+'\n')
             assert r.returncode==37 and r.stdout==b'fixed\0'+expected+b'\0',(line,prefix,r)
         r=run(root,'let r = '+line+'\ncat <<< $r.stdout')
         assert r.stdout==b'fixed\0'+expected+b'\0',(raw,r)
-    print('PASS trailing separators: direct, try:, indented try: and captured byte identity')
+    print('PASS 12 trailing/Unicode separators: direct, try:, indented try: and captured byte identity')
 
 
 def byte_input(root):
@@ -401,7 +440,7 @@ else:
         # EOF on stream stdout must not release the group if stdin is blocked.
         checks.append(('stream','./handoff input <<< $r.stdout'))
         tool(root,'produce','echo $$ > producer_pid; echo line; exec sleep 12')
-        for source in ['let nested = ./handoff output ignore','let nested = ignore_int','pin rows ./handoff output ignore','let task = spawn ignore_int\nlet nested = await task']:
+        for source in ['./handoff input ignore <<< $r.stdout','./handoff input ignore <<< $r.stdout | cat','let nested = ./handoff output ignore','let nested = ignore_int','pin rows ./handoff output ignore','let task = spawn ignore_int\nlet nested = await task']:
             checks.append(('body',source))
         for action,source in checks:
             if action in ('cancel','await'):
@@ -433,7 +472,7 @@ else:
                 gone(int((root/'producer_pid').read_text()))
             assert command('wc -c <<< $r.stdout').strip().split()[0]==str(len(data))
     session(str(root),check)
-    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await + 4 stream bodies')
+    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await + 6 stream bodies')
 
 
 def spread(root):
@@ -640,6 +679,6 @@ exec /bin/cat "$@"''')
 
 
 if __name__=='__main__':
-    for test in [dispatch,collisions,provenance,alias_values,pending_preview,builtins,trailing,byte_input,handoff,spread,compose,failure,stream,workflow]:
+    for test in [dispatch,collisions,provenance,alias_values,pending_preview,builtins,job_preview,trailing,byte_input,handoff,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

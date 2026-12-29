@@ -317,6 +317,10 @@ impl Live {
             edit.indirect_input = true;
             return Stream::Unknown;
         }
+        if matches!(name.as_str(), "await" | "cancel" | "try:") {
+            edit.summary.push_str("この位置で言語操作は実行不可");
+            return Stream::Unknown;
+        }
         if self.functions.contains(name) {
             edit.indirect_input |= upstream.is_none();
             edit.summary
@@ -356,6 +360,10 @@ impl Live {
         if program.contains('/') && crate::shell::builtin_name(stage.executable()) {
             edit.summary
                 .push_str(&format!("外部パス {program:?}: 作用不明"));
+            return Stream::Unknown;
+        }
+        if matches!(program.as_str(), "await" | "cancel" | "try:") {
+            edit.summary.push_str("この位置で言語操作は実行不可");
             return Stream::Unknown;
         }
         if crate::shell::builtin_name(program) {
@@ -426,6 +434,14 @@ impl Live {
         }
         if line.trim_start().starts_with('#') {
             return Ok(None);
+        }
+        if let Some(operation) = crate::language::editing_job(line) {
+            // Typed job completion runs before scan. Never fall back to an
+            // alias, a command or a file for this language operation.
+            return Ok((!tab).then(|| Edit {
+                summary: operation.into(),
+                ..Edit::default()
+            }));
         }
         let Some((command, capture)) = crate::language::editing_command(line) else {
             return Ok(None);
@@ -568,6 +584,7 @@ impl Live {
                     || !edit.stage.redirects.is_empty()
                     || self.functions.contains(edit.stage.executable())
                     || self.aliases.contains_key(name)
+                    || matches!(name.as_str(), "await" | "cancel" | "try:")
                     || crate::shell::builtin_name(edit.stage.executable())
                     || COMMANDS.contains(&edit.stage.executable())
                 {

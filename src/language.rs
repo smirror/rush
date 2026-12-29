@@ -205,16 +205,16 @@ impl Variables {
     }
 }
 
+// Match parser::delimiter: Unicode whitespace is data, not shell syntax.
+const SPACE: [char; 2] = [' ', '\t'];
 fn word(s: &str) -> (&str, &str) {
     // 式の文字列リテラルでは、囲んだ空白も一つの値に含める。
     let start = match s.chars().next() {
         Some(q @ ('\'' | '"')) => s[1..].find(q).map_or(s.len(), |i| i + 2),
         _ => 0,
     };
-    let end = s[start..]
-        .find(char::is_whitespace)
-        .map_or(s.len(), |i| start + i);
-    (&s[..end], s[end..].trim_start())
+    let end = s[start..].find(SPACE).map_or(s.len(), |i| start + i);
+    (&s[..end], s[end..].trim_start_matches(SPACE))
 }
 
 pub(crate) fn identifier(s: &str) -> Result<&str, String> {
@@ -277,13 +277,13 @@ fn is_atom(expr: &str, head: &str, args: &str) -> bool {
 /// Keep incomplete parentheses editable and use the evaluator's delimiter
 /// rules, including quoted and escaped closing parentheses.
 pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
-    let (head, rest) = word(line.trim_start());
+    let (head, rest) = word(line.trim_start_matches(SPACE));
     let header = rest.strip_suffix(" {").unwrap_or(rest);
     let expr = match head {
         "let" => {
             let (name, rhs) = rest.split_once('=')?;
-            identifier(name.trim()).ok()?;
-            rhs.trim_start()
+            identifier(name.trim_matches(SPACE)).ok()?;
+            rhs.trim_start_matches(SPACE)
         }
         "if" => {
             let (_, tail) = word(header);
@@ -323,6 +323,23 @@ pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
     Some((command, true))
 }
 
+// Wait/cancel are language operations, not aliases or external stages.
+// Parenthesized captures and spawn are deliberately not direct wait sites.
+pub(crate) fn editing_job(line: &str) -> Option<&'static str> {
+    let (head, rest) = word(line.trim_start_matches(SPACE));
+    let op = match head {
+        "let" => word(rest.split_once('=')?.1.trim_start_matches(SPACE)).0,
+        "if" if matches!(word(word(rest).1).0, "==" | "!=") => return None,
+        "try:" | "if" => word(rest).0,
+        other => other,
+    };
+    match op {
+        "await" => Some("await: ジョブの終了を待機"),
+        "cancel" => Some("cancel: ジョブを中断・回収"),
+        _ => None,
+    }
+}
+
 type Block = Vec<(usize, Statement)>;
 
 struct Function {
@@ -345,8 +362,8 @@ const LIMIT: usize = 32;
 // Preserve the first trailing separator if it is part of an escaped word.
 // Plain commands, try:, capture and block headers must pass the same bytes.
 fn trim_command(s: &str) -> &str {
-    let s = s.trim_start();
-    let end = s.trim_end();
+    let s = s.trim_start_matches(SPACE);
+    let end = s.trim_end_matches(SPACE);
     if end.len() != s.len() && end.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
         &s[..end.len() + s[end.len()..].chars().next().unwrap().len_utf8()]
     } else {
@@ -394,10 +411,13 @@ fn parse<'a>(
             }
             "let" => {
                 let (name, expr) = rest.split_once('=').ok_or_else(error)?;
-                if expr.trim().is_empty() {
+                if expr.trim_matches(SPACE).is_empty() {
                     return Err(error());
                 }
-                Statement::Let(checked_name(name.trim())?, trim_command(expr).into())
+                Statement::Let(
+                    checked_name(name.trim_matches(SPACE))?,
+                    trim_command(expr).into(),
+                )
             }
             "if" | "for" | "fn" => {
                 let header = rest
@@ -446,7 +466,7 @@ fn parse<'a>(
                             return Err(format!("{n} 行目: 予約語は関数名にできません: {name}"));
                         }
                         let mut params = vec![];
-                        for param in args.split_whitespace() {
+                        for param in args.split(SPACE).filter(|s| !s.is_empty()) {
                             if params.iter().any(|p| p == param) {
                                 return Err(error());
                             }
@@ -465,7 +485,7 @@ fn parse<'a>(
             }
             "else" | "spawn" | "}" | "{" => return Err(error()),
             _ if line.ends_with(" {") => return Err(error()),
-            _ => Statement::Command(raw.trim_start().into()),
+            _ => Statement::Command(raw.trim_start_matches(SPACE).into()),
         };
         body.push((n, stmt));
     }
@@ -482,7 +502,7 @@ fn capture_parts(expr: &str) -> Result<(&str, &str), String> {
     } else {
         (expr, "")
     };
-    if line.trim().is_empty()
+    if line.trim_matches(SPACE).is_empty()
         || (!suffix.is_empty()
             && (!suffix.starts_with('.')
                 || suffix[1..]
@@ -519,7 +539,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
     }
     // Mirrors Language::command for both an ordinary statement and an if test.
     fn command(line: &str, pipeline: CheckPipeline) -> Result<(), String> {
-        match word(line.trim_end()) {
+        match word(line.trim_end_matches(SPACE)) {
             ("await" | "cancel", args) => atom(args),
             _ => pipeline(line, false),
         }
@@ -734,7 +754,7 @@ impl Language {
     }
 
     fn command(&mut self, line: &str, host: &mut impl Host) -> Result<Outcome, String> {
-        let (name, args) = word(line.trim_end());
+        let (name, args) = word(line.trim_end_matches(SPACE));
         if matches!(name, "await" | "cancel") {
             let result = self.wait(args, name == "cancel", host)?;
             return Ok(Outcome {
@@ -773,7 +793,7 @@ impl Language {
         line: &str,
         launch: impl FnOnce(&str, &Variables) -> Result<T, String>,
     ) -> Result<T, String> {
-        let (name, args) = word(line.trim());
+        let (name, args) = word(line.trim_matches(SPACE));
         let Some(f) = self.vars.functions.get(name).cloned() else {
             self.vars.reject_function(name)?;
             return launch(line, &self.vars);
