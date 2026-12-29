@@ -393,7 +393,7 @@ impl Shell {
         }
         let mode = self.mode(plan.background);
         let tty = self.terminal(mode == Mode::Foreground);
-        let job = match runtime::launch(
+        let mut job = match runtime::launch(
             &plan.commands,
             &self.settings.env,
             line,
@@ -434,15 +434,12 @@ impl Shell {
             // The interpreter owns the terminal for the entire loop, including
             // ordinary stages with no managed pipes. Interrupt before waiting
             // for completion even if the stage ignores terminal signals.
-            if mode == Mode::Inline
-                && !matches!(
-                    job.wait_interruptible(|| self.interrupted()),
-                    Some(State::Done(_))
-                )
-            {
-                job.signal(Signal::SIGKILL)?;
-            }
-            if let State::Done(code) = job.wait() {
+            let state = if mode == Mode::Inline {
+                State::Done(job.finish_managed(false, || self.interrupted())?)
+            } else {
+                job.wait()
+            };
+            if let State::Done(code) = state {
                 if job.interrupted() {
                     INTERRUPTED.store(true, Ordering::Relaxed);
                 }
@@ -619,21 +616,11 @@ impl Shell {
         // While the interpreter retains foreground ownership, an interrupt
         // must also abort the private group before joining its pipe readers.
         let retain_tty = !self.interactive || self.stream_depth != 0;
-        if retain_tty
-            && !cancel
-            && capture.job.pgid != getpgrp()
-            && capture
-                .job
-                .wait_interruptible(|| self.interrupted())
-                .is_none()
-        {
-            return capture.finish(true);
-        }
         let tty = self.terminal(!cancel && !retain_tty);
         if !cancel && !retain_tty && capture.job.state() == State::Running {
             tty.give(capture.job.pgid);
         }
-        let output = capture.finish(cancel)?;
+        let output = capture.finish(cancel, || retain_tty && self.interrupted())?;
         if output.interrupted && !cancel {
             INTERRUPTED.store(true, Ordering::Relaxed);
         }
@@ -716,8 +703,13 @@ impl Drop for Shell {
                 }
             }
         }
+        // Signal all producers first, then drain/reap them while their input
+        // files are still owned. Don't abandon blocked reader threads at exit.
         for (capture, _) in self.captures.values() {
             let _ = capture.job.signal(Signal::SIGKILL);
+        }
+        for (_, (capture, _inputs)) in std::mem::take(&mut self.captures) {
+            let _ = capture.finish(true, || false);
         }
     }
 }

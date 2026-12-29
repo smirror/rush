@@ -91,8 +91,36 @@ pub struct Job {
 pub type StageResult = Arc<std::sync::OnceLock<(i32, Option<i32>)>>;
 
 impl Job {
-    pub fn close_guard(&mut self) {
+    // Managed jobs cannot be returned to the interactive jobs table. Close
+    // the caller's lease, never the ones still held by pipe readers/feeders.
+    // A stopped or cancelled private group must be reaped before returning.
+    pub fn finish_managed(
+        &mut self,
+        cancel: bool,
+        interrupted: impl Fn() -> bool,
+    ) -> Result<i32, String> {
+        if !cancel {
+            self.guard.take();
+        }
+        let state = if cancel {
+            None
+        } else if self.mode.shared() {
+            Some(self.wait())
+        } else {
+            self.wait_interruptible(interrupted)
+        };
+        if let Some(State::Done(code)) = state {
+            return Ok(code);
+        }
+        self.signal(Signal::SIGKILL)?;
         self.guard.take();
+        let State::Done(code) = self.wait() else {
+            return Err("ジョブの回収に失敗しました".into());
+        };
+        if state == Some(State::Stopped) {
+            return Err("ジョブが停止したため中断しました".into());
+        }
+        Ok(code)
     }
 
     pub fn state(&self) -> State {
@@ -633,15 +661,12 @@ impl Capture {
         })
     }
 
-    pub fn finish(self, cancel: bool) -> Result<Output, String> {
-        if cancel {
-            self.job.signal(Signal::SIGKILL)?;
-        }
-        let State::Done(status) = self.job.wait() else {
-            self.job.signal(Signal::SIGKILL)?;
-            self.job.wait();
-            return Err("捕捉中のジョブが停止したため中断しました".into());
-        };
+    pub fn finish(
+        mut self,
+        cancel: bool,
+        interrupted: impl Fn() -> bool,
+    ) -> Result<Output, String> {
+        let status = self.job.finish_managed(cancel, interrupted);
         let end = self
             .job
             .progress
@@ -656,12 +681,15 @@ impl Capture {
                 .map_err(|_| "出力の回収に失敗")?
                 .map_err(|e| e.to_string())
         };
+        // Always join both readers, even when one exceeded the limit.
+        let stdout = read(self.out);
+        let stderr = read(self.err);
         Ok(Output {
-            status,
+            status: status?,
             interrupted: self.job.interrupted(),
             duration: end.duration_since(self.start),
-            stdout: read(self.out)?,
-            stderr: read(self.err)?,
+            stdout: stdout?,
+            stderr: stderr?,
         })
     }
 }

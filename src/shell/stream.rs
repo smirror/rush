@@ -10,7 +10,6 @@ use crate::{
 use nix::{
     errno::Errno,
     poll::{poll, PollFd, PollFlags},
-    sys::signal::Signal,
 };
 use std::{
     io::{self, BufRead, BufReader, PipeReader},
@@ -111,20 +110,13 @@ impl Records for Producer {
     }
 
     fn finish(mut self: Box<Self>, cancel: bool) -> (u64, i32) {
-        if !cancel {
-            self.job.close_guard();
-        }
-        let code = loop {
-            if !cancel {
-                if let Some(State::Done(status)) = self.job.wait_interruptible(interrupted) {
-                    break status;
-                }
-            }
-            let _ = self.job.signal(Signal::SIGKILL);
-            if let State::Done(status) = self.job.wait() {
-                break status;
-            }
-        };
+        let code = self
+            .job
+            .finish_managed(cancel, interrupted)
+            .unwrap_or_else(|e| {
+                eprintln!("rush: stream: {e}");
+                1
+            });
         (self.entry, code)
     }
 }
