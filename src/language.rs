@@ -90,11 +90,18 @@ type Scope = HashMap<String, Value>;
 
 #[derive(Default)]
 pub struct Variables {
+    functions: HashMap<String, Arc<Function>>,
     globals: Scope,
     locals: Vec<Scope>,
 }
 
 impl Variables {
+    pub fn reject_function(&self, name: &str) -> Result<(), String> {
+        if self.functions.contains_key(name) || matches!(name, "await" | "cancel") {
+            return Err(format!("{name}: この位置で関数や待機処理は使えません。外部コマンドはパスを明示してください"));
+        }
+        Ok(())
+    }
     /// コマンドの引数一つに対応する。展開結果を再解析しない。
     pub fn expand(&self, name: &str) -> Result<String, String> {
         Ok(match self.get(name)?.scalar()? {
@@ -443,7 +450,6 @@ pub enum Binding {
 #[derive(Default)]
 pub struct Language {
     vars: Variables,
-    functions: HashMap<String, Arc<Function>>,
 }
 
 impl Language {
@@ -463,7 +469,7 @@ impl Language {
     }
 
     pub fn function_names(&self) -> impl Iterator<Item = &String> {
-        self.functions.keys()
+        self.vars.functions.keys()
     }
 
     pub fn set_argv(&mut self, args: Vec<String>) {
@@ -516,7 +522,7 @@ impl Language {
                 Ok(0)
             }
             Statement::Define(name, f) => {
-                self.functions.insert(name.clone(), f.clone());
+                self.vars.functions.insert(name.clone(), f.clone());
                 Ok(0)
             }
             Statement::Command(line) => self.command(line, host),
@@ -565,9 +571,14 @@ impl Language {
         if matches!(name, "await" | "cancel") {
             return Ok(self.wait(args, name == "cancel", host)?.status);
         }
-        let Some(f) = self.functions.get(name).cloned() else {
+        let Some(f) = self.vars.functions.get(name).cloned() else {
             return host.run(line, &self.vars);
         };
+        let scope = self.arguments(&f, args)?;
+        self.scoped(&f.body, scope, host)
+    }
+
+    fn arguments(&self, f: &Function, args: &str) -> Result<Scope, String> {
         let mut scope = Scope::new();
         let mut remaining = args;
         for param in &f.params {
@@ -581,7 +592,34 @@ impl Language {
         if !remaining.is_empty() {
             return Err("関数の引数が多すぎます".into());
         }
-        self.scoped(&f.body, scope, host)
+        Ok(scope)
+    }
+
+    // Resolve the same function and bind the same values as a direct call.
+    // A wrapper is one command statement, not a second interpreter or a tee.
+    fn with_pipeline<T>(
+        &mut self,
+        line: &str,
+        launch: impl FnOnce(&str, &Variables) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (name, args) = word(line.trim());
+        let Some(f) = self.vars.functions.get(name).cloned() else {
+            self.vars.reject_function(name)?;
+            return launch(line, &self.vars);
+        };
+        let [(_, Statement::Command(body))] = f.body.as_slice() else {
+            return Err(format!(
+                "{name}: 結果を受け取れる関数は単一の外部パイプラインのみです"
+            ));
+        };
+        if self.vars.locals.len() >= LIMIT {
+            return Err("呼び出しが深すぎます".into());
+        }
+        let scope = self.arguments(&f, args)?;
+        self.vars.locals.push(scope);
+        let result = self.with_pipeline(body, launch);
+        self.vars.locals.pop();
+        result
     }
 
     fn wait(&self, args: &str, cancel: bool, host: &mut impl Host) -> Result<Output, String> {
@@ -591,11 +629,15 @@ impl Language {
         host.wait(id, cancel)
     }
 
-    fn expression(&self, expr: &str, host: &mut impl Host) -> Result<Value, String> {
+    fn expression(&mut self, expr: &str, host: &mut impl Host) -> Result<Value, String> {
         let (head, args) = word(expr);
         match head {
             "spawn" if args.is_empty() => return Err("spawn にコマンドが必要です".into()),
-            "spawn" => return host.capture(args, &self.vars, true).map(Value::Job),
+            "spawn" => {
+                return self
+                    .with_pipeline(args, |cmd, vars| host.capture(cmd, vars, true))
+                    .map(Value::Job)
+            }
             "await" | "cancel" => {
                 return Ok(Value::Output(Arc::new(self.wait(
                     args,
@@ -609,7 +651,7 @@ impl Language {
             return self.vars.atom(expr);
         }
         let (line, suffix) = capture_parts(expr)?;
-        let id = host.capture(line, &self.vars, false)?;
+        let id = self.with_pipeline(line, |cmd, vars| host.capture(cmd, vars, false))?;
         let out = Value::Output(Arc::new(host.wait(id, false)?));
         match suffix.strip_prefix('.') {
             Some(keys) => out.fields(keys),

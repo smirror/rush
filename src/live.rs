@@ -23,6 +23,7 @@ const PATH: &[&str] = &["./"];
 
 pub struct Live {
     typed: typed::Candidates,
+    functions: std::collections::HashSet<String>,
     pub line_offset: usize,
     budget: Duration,
     path: Option<String>,
@@ -35,6 +36,7 @@ impl Default for Live {
     fn default() -> Self {
         Self {
             typed: Default::default(),
+            functions: Default::default(),
             line_offset: 0,
             budget: Duration::from_millis(5),
             path: None,
@@ -288,6 +290,15 @@ impl Live {
         self.suggest = settings.suggest;
     }
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
+        let name = &edit.stage.words[0];
+        if self.functions.contains(name) {
+            edit.summary
+                .push_str(&format!("関数 {name:?}（外部へ代行なし・作用不明）"));
+            return Stream::Unknown;
+        }
+        if name.contains('/') && self.functions.contains(edit.stage.executable()) {
+            edit.summary.push_str(&format!("外部パス {name:?}: "));
+        }
         let alias = edit.stage.expand(&self.aliases);
         // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
         // single additional expansion for the inner executable, not its args.
@@ -297,10 +308,18 @@ impl Live {
             && edit.stage.words.len() >= 3;
         let inner_alias = if pin {
             edit.stage.words.drain(..2);
+            if self.functions.contains(&edit.stage.words[0]) {
+                edit.summary.push_str("pin: 関数非対応");
+                return Stream::Unknown;
+            }
             edit.stage.expand(&self.aliases)
         } else {
             None
         };
+        if self.functions.contains(&edit.stage.words[0]) {
+            edit.summary.push_str("別名の参照先は関数・実行不可");
+            return Stream::Unknown;
+        }
         for warning in edit.stage.warnings() {
             edit.summary.push_str(warning);
         }
@@ -450,6 +469,7 @@ impl Live {
                 // 引用エラー、パイプの各段、転送先などの情報は省かない。
                 if !edit.summary.is_empty()
                     || !edit.stage.redirects.is_empty()
+                    || self.functions.contains(edit.stage.executable())
                     || self.aliases.contains_key(name)
                     || COMMANDS.contains(&edit.stage.executable())
                 {

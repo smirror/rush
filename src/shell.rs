@@ -336,7 +336,12 @@ impl Shell {
                 }
                 let name = first.args.remove(0);
                 first.program = first.args.remove(0);
+                vars.reject_function(&first.program)?;
                 settings::expand(&self.settings.aliases, first);
+                vars.reject_function(&first.program)?;
+                if builtin_name(&first.program) {
+                    return Err("pin は外部コマンド専用です".into());
+                }
                 Some(name)
             } else {
                 None
@@ -573,7 +578,9 @@ impl Shell {
             Ok(path)
         })?;
         for cmd in &mut resolved.commands {
+            vars.reject_function(&cmd.program)?;
             settings::expand(&self.settings.aliases, cmd);
+            vars.reject_function(&cmd.program)?;
         }
         Ok((resolved, inputs))
     }
@@ -610,6 +617,9 @@ impl Host for Shell {
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String> {
         let plan = parser::capture(line)?;
         let (plan, inputs) = self.resolve(plan, vars)?;
+        if plan.commands.iter().any(|c| builtin_name(&c.program)) {
+            return Err("組み込みの捕捉はできません。外部コマンドはパスを明示してください".into());
+        }
         let capture = Capture::spawn(
             &plan.commands,
             &self.settings.env,

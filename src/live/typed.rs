@@ -25,6 +25,7 @@ impl Live {
         timeline: &Timeline,
         pending: impl Fn(usize) -> bool,
     ) {
+        self.functions = language.function_names().cloned().collect();
         let mut snapshot = Candidates::default();
         snapshot.pins.extend(workspace.names().cloned());
         snapshot.numbers.extend(timeline.numbers());
