@@ -18,8 +18,8 @@
 for file in argv {
     let r = cat < $file
     if r.status == 0 {
-        pin-from rows r.stdout
-        table rows json
+        pin-from rows r.stdout || exit 1
+        table rows json || exit 1
         for row in r.json() {
             printf '%s\n' $row.name
         }
@@ -34,7 +34,7 @@ cargo run --bin rush -- --check report.rush
 cargo run --bin rush -- report.rush 'June sales.json'
 ```
 
-`name` 列の表に続いて `A B`、`猫` を各1行表示する。複数ファイルを渡した場合も `cat` は各1回。`rows` は次の入力で置き換える。表は UTF-8・256 KiB まで。表の表示範囲は元データの反復には影響しない。
+`name` 列の表に続いて `A B`、`猫` を各1行表示する。複数ファイルを渡した場合も `cat` は各1回。`rows` は固定に成功したときだけ置き換わる。固定に失敗すると前の結果が残るため、`|| exit 1` で表の表示前に停止する。表は UTF-8・256 KiB まで。表示できない場合も反復前に停止し、次のファイルには進まない。表の表示範囲は元データの反復には影響しない。
 
 - **`argv`** はスクリプト名より後の UTF-8 引数の配列。引数なしなら空。ファイル名、空文字、改行、`-` から始まる値をそのまま保ち、値中の `*`、`@name`、`>` などを再解釈しない。呼び出し元のシェルで必要な引用は行うこと。対話設定 `~/.rushrc` はスクリプトでは読み込まない。
 - **`pin-from NAME r.stdout`** は `let` や `await` の結果を再実行せずコピーする。`r.stderr`、`let raw = r.bytes()` の `raw` でもよい。`$` は付けない。`r.status` は変わらず、非ゼロ終了の結果も明示すれば固定可能。既存の [pin](workspace.md) と同じく最大16件・1件4 MiB、同名は成功時に置換。永続化は `session save` が必要。

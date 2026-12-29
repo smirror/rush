@@ -50,24 +50,56 @@ fn argv_is_not_shell_syntax() {
     }
 }
 
+// Run the published example itself so its failure handling cannot drift.
+fn report() -> &'static str {
+    include_str!("../docs/automation.md")
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0
+}
+
+#[test]
+fn report_stops_before_mixing_inputs_on_pin_or_table_failure() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    for name in ["first", "second", "third"] {
+        fs::write(dir.join(name), format!(r#"[{{"name":"{name}"}}]"#)).unwrap();
+    }
+    let files = ["first", "second", "third"];
+    let result = run(dir, report(), &files);
+    assert!(result.status.success(), "{result:?}");
+    let out = String::from_utf8(result.stdout).unwrap();
+    for name in files {
+        assert_eq!(out.matches(name).count(), 2, "{out}");
+    }
+    for (size, diagnostic) in [(4 * 1024 * 1024, "4 MiB"), (256 * 1024, "256 KiB")] {
+        // Valid JSON just over the respective limit, not a parse failure.
+        fs::write(
+            dir.join("second"),
+            format!(r#"[{{"name":"second"}}]{}"#, " ".repeat(size)),
+        )
+        .unwrap();
+        let result = run(dir, report(), &files);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(diagnostic),
+            "{result:?}"
+        );
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(out.matches("first").count(), 2, "{out}");
+        assert!(!out.contains("second") && !out.contains("third"), "{out}");
+    }
+}
+
 #[test]
 fn issue_report_changes_only_arguments() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    let report = r"for file in argv {
-    let r = cat < $file
-    if r.status == 0 {
-        pin-from rows r.stdout
-        table rows json
-        for row in r.json() {
-            printf '<%s>\n' $row.name
-        }
-    } else {
-        exit $r.status
-    }
-}";
-    fs::write(dir.join("report.rush"), report).unwrap();
+    fs::write(dir.join("report.rush"), report()).unwrap();
     fs::write(
         dir.join("cat"),
         "#!/bin/sh\necho once >> count\nexec /bin/cat\n",
@@ -96,7 +128,7 @@ fn issue_report_changes_only_arguments() {
         assert!(
             text.contains("name")
                 && text.matches(name).count() == 2
-                && text.ends_with(&format!("<{name}>\n")),
+                && text.ends_with(&format!("{name}\n")),
             "{text}"
         );
     }
