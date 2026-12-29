@@ -28,7 +28,9 @@ def main():
     run('cargo', 'check', '--all-targets', *flags)
     if not args.without_lints:
         run('cargo', 'clippy', '--all-targets', *flags, '--', '-D', 'warnings')
-    run('cargo', 'test', *flags)
+    # Several PTY/editor unit tests exercise real 5 ms limits. Don't run
+    # unrelated tests concurrently against those same wall-clock budgets.
+    run('cargo', 'test', *flags, '--', '--test-threads=1')
     for profile in ('debug', 'release'):
         run('cargo', 'build', '--bins', *flags, *(['--release'] if profile == 'release' else []))
         exe = Path('target', profile, 'rush').resolve(strict=True)
