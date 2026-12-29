@@ -14,7 +14,9 @@ const MAX_CHARS: usize = 120;
 const LIMIT: &str = "上限超過のため省略";
 mod color;
 mod definitions;
+mod toggle;
 use definitions::{Stream, COMMANDS};
+pub(crate) use toggle::ToggleCapture;
 const MODES: &[&str] = &["600", "644", "700", "755"];
 const PATH: &[&str] = &["./"];
 
@@ -303,6 +305,7 @@ impl Live {
             ..Edit::default()
         };
         let mut rest = command;
+        let mut explicit_input = false;
         let mut upstream = None;
         let mut required = None;
         let mut tokens = 0;
@@ -341,7 +344,10 @@ impl Live {
                             .redirects
                             .push_str(" 2>&1（標準エラーを標準出力へ）");
                     }
-                    "2>>" | "2>" | ">>" | ">" | "<" => edit.redirect = Some((op, at)),
+                    "2>>" | "2>" | ">>" | ">" | "<" => {
+                        explicit_input |= op == "<" && upstream.is_none();
+                        edit.redirect = Some((op, at));
+                    }
                     _ => {
                         if op == "&" && !rest[1..].trim_matches([' ', '\t']).is_empty() {
                             return Err(Issue::Syntax(at, "& は末尾に指定してください"));
@@ -403,6 +409,11 @@ impl Live {
                     self.describe(&mut edit, upstream);
                 }
             }
+        }
+        if !tab && capture {
+            let input = if explicit_input { "<file" } else { "null" };
+            edit.summary
+                .push_str(&format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]"));
         }
         Ok(Some(edit))
     }

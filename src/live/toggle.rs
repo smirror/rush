@@ -1,0 +1,62 @@
+//! Alt-L changes the editor buffer only. Never expand words or inspect paths.
+use crate::{language, parser, settings, shell::builtin_name};
+use rustyline::{Cmd, ConditionalEventHandler, Event, EventContext, Movement};
+
+pub(crate) struct ToggleCapture {
+    pub aliases: settings::Aliases,
+    pub functions: Vec<String>,
+}
+
+const PREFIX: &str = "let r = ";
+
+impl ToggleCapture {
+    fn toggle(&self, line: &str) -> Option<String> {
+        if line.len() > super::MAX_BYTES || line.contains(['\r', '\n']) {
+            return None;
+        }
+        let body = line.strip_prefix(PREFIX).unwrap_or(line);
+        let head = body.split_whitespace().next()?;
+        if head.starts_with('#')
+            || matches!(
+                head,
+                "let" | "if" | "for" | "fn" | "else" | "spawn" | "await" | "cancel" | "{" | "}"
+            )
+            || body.ends_with(" {")
+            || body.trim_end() != body
+            || self.functions.iter().any(|name| name == head)
+        {
+            return None;
+        }
+        let wrapped = format!("{PREFIX}{body}");
+        if wrapped.len() > super::MAX_BYTES
+            || language::editing_command(&wrapped) != Some((body.trim_start(), true))
+        {
+            return None;
+        }
+        let [plan] = <[_; 1]>::try_from(parser::parse(body).ok()?).ok()?;
+        if plan.background {
+            return None;
+        }
+        let plan = plan.resolve(false, Ok).ok()?;
+        for mut cmd in plan.commands {
+            settings::expand(&self.aliases, &mut cmd);
+            if builtin_name(&cmd.program) || cmd.program.starts_with(['@', '$']) {
+                return None;
+            }
+        }
+        Some(if line == body {
+            wrapped
+        } else {
+            body.to_owned()
+        })
+    }
+}
+
+impl ConditionalEventHandler for ToggleCapture {
+    fn handle(&self, _: &Event, _: usize, _: bool, ctx: &EventContext<'_>) -> Option<Cmd> {
+        Some(match self.toggle(ctx.line()) {
+            Some(text) => Cmd::Replace(Movement::WholeBuffer, Some(text)),
+            None => Cmd::Noop,
+        })
+    }
+}

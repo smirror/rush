@@ -95,6 +95,34 @@ pub struct Shell {
     exit: Option<i32>,
 }
 
+pub(crate) fn builtin_name(name: &str) -> bool {
+    settings::directive(name)
+        || matches!(
+            name,
+            "exit"
+                | "cd"
+                | "timeline"
+                | "flow"
+                | "reload"
+                | "dirs"
+                | "jump"
+                | "jobs"
+                | "fg"
+                | "bg"
+                | "wait"
+                | "image"
+                | "compare"
+                | "unpin"
+                | "recall"
+                | "view"
+                | "session"
+                | "table"
+                | "pins"
+                | "pin"
+                | "pin-from"
+        )
+}
+
 impl Shell {
     pub fn new(history: Option<PathBuf>) -> Self {
         Self {
@@ -220,6 +248,14 @@ impl Shell {
             }
             if let Some(live) = rl.helper_mut() {
                 live.configure(&self.settings);
+                let handler = crate::live::ToggleCapture {
+                    aliases: self.settings.aliases.clone(),
+                    functions: language.function_names().cloned().collect(),
+                };
+                rl.bind_sequence(
+                    rustyline::KeyEvent::alt('l'),
+                    rustyline::EventHandler::Conditional(Box::new(handler)),
+                );
             }
             let decorated;
             let prompt = if interactive && depth == 0 && self.settings.git_prompt {
@@ -346,33 +382,7 @@ impl Shell {
             }
             return Ok(output.status);
         }
-        if plan.commands.iter().any(|c| {
-            settings::directive(&c.program)
-                || matches!(
-                    c.program.as_str(),
-                    "exit"
-                        | "cd"
-                        | "timeline"
-                        | "flow"
-                        | "reload"
-                        | "dirs"
-                        | "jump"
-                        | "jobs"
-                        | "fg"
-                        | "bg"
-                        | "wait"
-                        | "image"
-                        | "compare"
-                        | "unpin"
-                        | "recall"
-                        | "view"
-                        | "session"
-                        | "table"
-                        | "pins"
-                        | "pin"
-                        | "pin-from"
-                )
-        }) {
+        if plan.commands.iter().any(|c| builtin_name(&c.program)) {
             if plan.commands.len() != 1 || plan.background || !plan.commands[0].redirects.is_empty()
             {
                 return Err("組み込みコマンドは単独で使ってください".into());

@@ -244,6 +244,7 @@ fn definitions_persist_across_inputs_and_errors_restore_local_bindings() {
     lang.eval("let name = 'original value'", &mut host).unwrap();
     lang.eval("fn check name {\nshow $name\nshow $unknown\n}", &mut host)
         .unwrap();
+    assert!(lang.function_names().any(|name| name == "check"));
     assert!(lang.eval("check 'local value'", &mut host).is_err());
     lang.eval("show $name", &mut host).unwrap();
     assert_eq!(host.0, ["local value", "original value"]);

@@ -335,6 +335,10 @@ pub struct Language {
 }
 
 impl Language {
+    pub fn function_names(&self) -> impl Iterator<Item = &String> {
+        self.functions.keys()
+    }
+
     pub fn set_argv(&mut self, args: Vec<String>) {
         self.vars
             .globals
