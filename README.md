@@ -32,6 +32,8 @@ if result.status == 0 {
 
 [関数とパイプを組み合わせる](docs/composition.md)：配列引数 `...$files`、連結 `++`、関数の結果捕捉、バイト入力 `<<<`、失敗時に止める `try:`、逐次反復 `stream` の使い方。[変更前後の比較](docs/composition-verification.md)
 
+複数文の関数も捕捉でき、パイプの任意の段に置ける。`return 23` はその関数から終了コード23で戻る。バイナリの反復には `stream bytes0`、大きな出力の逐次処理には `stream chunks` を使う。[関数の終了状態とバイト列の例](docs/composition.md#関数からの復帰とパイプ接続)
+
 ## 日常の操作
 
 `ls -la` と入力すると、隠しファイルを含む詳細表示であることを実行前に説明する。Ctrl+U で入力を消せる。`la` を使うには次を設定する。
@@ -66,6 +68,8 @@ ls src/*.rs
 POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `bash script.sh` で実行する。未引用の引数で `*` と `?` を展開する。一致しない場合はエラー。`**` と `;` での文の連結は未対応。未引用の `$name` は 1 語全体の場合だけ展開し、`"$name"` は文字列として渡す。
 
 ## 開発
+
+[両OSの検査と配布手順](docs/distribution.md) / [起動測定と検証ノート](docs/release-verification.md)。ロック済み依存を準備して `python3 -B tools/regression.py` を実行すると、Cargo 検査、ビルド、集計結果照合、全 PTY 試験を順に行う。
 
 [設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [対話性能の測定](docs/interactive-performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
 

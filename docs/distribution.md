@@ -1,0 +1,40 @@
+# 検証とローカル配布物の作成
+
+対象は Unix の macOS / Linux。ビルドしたOS・CPU向けのネイティブバイナリであり、他のCPUや古いOS・libcとの互換性は保証しない。Linux の配布物は glibc 環境向け。署名・公証・自動更新は含まない。シェルの変更や設定の移行は不要。
+
+## 検査
+
+Rust stable（rustfmt、Clippy）、Python 3.11 以降、Git、Bash、一般的な Unix コマンド、PTY が必要。Linux では PID 1 が孤児を回収する環境を使う。リポジトリのルートから実行し、`CARGO_TARGET_DIR` や `RUSH_NO_PREVIEW` は指定しない。
+
+```sh
+cargo fetch --locked --target "$(rustc -vV | awk '/^host:/{print $2}')"
+python3 -B tools/regression.py
+```
+
+`Cargo.lock` の依存を準備した後はオフライン。整形、全ターゲットの check と Clippy（警告はエラー）、Rust 試験、debug/release 両方の集計例で引数・入力・出力をバイト照合し、debug で `tests/*_pty.py` を実行する。失敗したコマンドで中止する。`tools/check_composition.py` は履歴 `79ac004` がある作業コピーで当時の実行ファイルとも比較する別検査。GitHub の `Rust` ワークフローは対象ファイルの main への push / PR 時に両 OS で検査し、リポジトリには書き込まない。結果は Actions の各 OS のログを参照し、失敗時は同じ版で再現して修正する。
+
+macOS 実機の起動評価は共有CIの合否に使わない。上記コマンドに `--startup` を加えるか、他のビルドを止めて `env -u RUSH_NO_PREVIEW python3 -B tools/bench_gate.py` を実行する。[判定条件と基準値](release-verification.md)を参照。
+
+## 配布物
+
+クリーンなコミットを使い、両 OS でそれぞれ実行する。`target/dist/` に同名の配布物があれば上書きせず失敗する。
+
+```sh
+python3 -B tools/package.py
+cd target/dist
+shasum -a 256 -c rush-*.tar.gz.sha256
+```
+
+`rush-<コミット先頭12桁>-<OS>-<CPU>.tar.gz` と対応する `.sha256` ができる。アーカイブには `bin/rush`、`bin/rush-migrate`、`BUILD.txt`（完全なコミットIDとRustの情報）、ライセンス、説明書を収録。作成時に別の一時領域へ展開し、両バイナリのハッシュ、集計例、移行後のスクリプト、関数パイプを確認する。チェックサムで破損は検出できるが、配布元の認証はできない。
+
+入手後は信頼できる経路で得たチェックサムと照合してから新しいディレクトリで `tar -xzf <アーカイブ>`。展開先の `bin/rush --check example.rush` で構文だけ確認し、実行するなら `bin/rush example.rush` と指定する。対話で試す場合は `HOME` と `TMPDIR` に空の試験用ディレクトリを指定すれば、普段の `.rushrc` や履歴を使わない。配布物はリポジトリやパッケージレジストリへ自動公開しない。
+
+## macOS からローカル Linux コンテナで検査する場合
+
+起動済みのローカル Docker と信頼できる既存 Rust イメージ、ホスト側に Cargo の標準 sparse index と Linux 向けロック済み依存がある場合の補助手順。イメージは Python 3.11 以降を含むものを使う。
+
+```sh
+python3 -B tools/linux_regression.py --image rust:bookworm --package
+```
+
+`--package` を省くと試験のみ。最小イメージに rustfmt / Clippy がない場合に限り `--without-lints` を指定し、省略した項目は macOS 側で検査する。コミット済みのソースとチェックサムを検査した依存だけを一時領域にコピーする。コンテナは `--init`、通信なし、2 CPU 上限。終了時に試験用コンテナと一時コピーを片付け、配布物だけを `target/dist/` へ戻す。Docker 自体の起動・停止は行わない。
