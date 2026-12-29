@@ -113,7 +113,7 @@ impl Shell {
         }
     }
 
-    pub fn run(mut self, script: Option<&str>) -> Result<i32, DynError> {
+    pub fn run(mut self, script: Option<&str>, argv: Vec<String>) -> Result<i32, DynError> {
         self.interactive = script.is_none() && io::stdin().is_terminal();
         // SAFETY: この時点では単一スレッド。SIGINT ハンドラは atomic 操作のみ。
         // 捕捉した SIGINT は exec で既定に戻り、前面のコマンドには通常通り届く。
@@ -126,6 +126,7 @@ impl Shell {
         }
         let mut language = Language::default();
         if let Some(source) = script {
+            language.set_argv(argv);
             self.evaluate(&mut language, source);
         } else {
             self.repl(&mut language)?;

@@ -335,6 +335,12 @@ pub struct Language {
 }
 
 impl Language {
+    pub fn set_argv(&mut self, args: Vec<String>) {
+        self.vars
+            .globals
+            .insert("argv".into(), Value::Data(args.into()));
+    }
+
     pub fn eval(&mut self, source: &str, host: &mut impl Host) -> Result<i32, String> {
         let (body, _) = parse(&mut source.lines().enumerate(), 0, false)?;
         self.execute(&body, host)

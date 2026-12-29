@@ -18,11 +18,14 @@ fn main() -> Result<std::process::ExitCode, DynError> {
     if first.as_deref() == Some(std::ffi::OsStr::new(runtime::STAGE)) {
         return Ok(runtime::exec_stage(args)?);
     }
-    if args.len() > 0 {
-        return Err("usage: rush [script.rush]".into());
-    }
+    let argv = args
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| "スクリプト引数には UTF-8 が必要です")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let script = first.map(std::fs::read_to_string).transpose()?;
     let history = dirs::home_dir().map(|home| home.join(".rush_history"));
-    let status = shell::Shell::new(history).run(script.as_deref())?;
+    let status = shell::Shell::new(history).run(script.as_deref(), argv)?;
     Ok(std::process::ExitCode::from(status as u8))
 }
