@@ -2,6 +2,10 @@
 
 [README](../README.md) · [設計方針](design.md)
 
+## 次回のリファクタリング
+
+- [ ] macOS の既定起動を安定して 4 ms 以下にする。今回の公開判定からは外し、[統合時の未達と試行ごとの記録](release-verification.md)を残した。起動経路を見直し、release ビルド後に `env -u RUSH_NO_PREVIEW python3 -B tools/bench_gate.py --raw 新規ファイル.tsv` で同条件の61回×3セットと全183回の中央値を再判定する。IQR・p95・初字・外部起動・編集・補完も比較する。
+
 ## 現在地
 
 [Issue #19](https://github.com/smirror/rush/issues/19)：[関数化と再利用](composition.md)（関数の捕捉、バイト入力、配列展開、文字列連結、失敗伝播、逐次反復）。[検証結果](composition-verification.md)

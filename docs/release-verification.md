@@ -218,3 +218,16 @@ Tab 1.7812 ms（IQR .1426）。5d39f7dとの差：起動 −.327584、初字 +.0
 |Bash|4.762417 / .462209 / 5.396046|.012166 / .002792 / .020375|1.869458 / .277625 / 2.248988|.082625 / .005438 / .100154|
 
 Tab 15回は1.4757 ms（IQR .0933）。5d39f7dとの差は起動 −.452125、初字 −.002000、外部 −.129584、編集 −.009334、Tab −.3108 ms。起動 IQR は +.026314、p95 は −.609521 ms。Bash の起動も −.714500 ms。p95 は4 msを超えており、常に4 ms以内という意味ではない。
+
+## Rust 2024 との統合（c55fc2d96d7bae79f582297bfe17ff876948964e）
+
+- 公開先 `9edbc5b`（PR #20・#21・#22 を含む）に上記修正を統合。`7e622e4..8609ccf` と `9edbc5b..c55fc2d` の13パスと `git diff -U0` の stable patch ID が一致。CI、Cargo、同梱依存、計測・配布手順の変更なし。
+- `target/verification/c55fc2d-{macos,linux,extracted,review}.txt`。同じ自動手順で macOS fmt / check / Clippy / Rust 83件、Linux check / Rust 82件（最小イメージで fmt・Clippy は省略）。両 OS で debug/release・集計・全13 PTY 合格。大容量試験は9,437,194バイト×2一致、初回観測243.9 / 4.7 ms、1→32 MiB のピーク4064→4128 / 41592→41592 KiB。中断・回収・片付けも確認。
+- `target/dist/rush-c55fc2d96d7b-macos-arm64.tar.gz` SHA-256 `36458449a842a9cfff810a00027bc2251948dc87215e183257025da5758a28dc`、`rush-c55fc2d96d7b-linux-aarch64.tar.gz` SHA-256 `33c6c9b453ad6ce4f0db6f051d1c960023cf50b19f75c1b8822e4a3e3094ffd6`。両配布物のチェックサム、BUILD、許諾文、展開後の移行・集計・関数段を確認。macOS の展開版は release（SHA-256 `022bc8045868d78c3e4f30a5ceacb78e458979db589a6572f7478b4a392b9364`）とバイト一致し、関数の引用6種×8経路と `pin` 競合、過去の監査例、連続入力も合格。
+- [macOS ビルド後の測定](gate-c55fc2d.tsv)：各セット4.389584 / 4.487834 / 4.360000 ms、全体4.419042 ms（IQR .788437、p95 6.819816）、Bash 5.797625 ms で未達。診断として両OSの検査後に同じディレクトリに展開して交互に測ると、統合前 d11444b も4.593209 ms、統合後4.580458 ms、61組の差の中央値 +.013334 ms。`target/verification/c55fc2d-{edition.tsv,ref.txt,host.txt}`。別測定の Bash 単独61回も5.801083 ms。診断値は判定に含めない。
+
+## 追加確認と公開範囲
+
+`c55fc2d` で `let r = (show 2>&1 "end\").text()` のみ閉じ括弧エラーを再現した。`28c047a` では標準エラーの複製に含まれる `&` を新しい段と見なさない。`tests/functions_pty.py` で引用6種×9経路、`--check`、PTY ともに確認。`target/verification/c55fc2d-{merge-redirect-check,redirect-fixed}.txt` に修正前後を保存。`28c047a` で macOS の全回帰は通過し、文書編集中の配布処理は未コミット差分の検査で停止した。配布は文書のコミット後に行う。
+
+依頼により起動時間の改善と最終版の4 ms再判定は[次回のリファクタリング](roadmap.md)へ移した。未達の測定は残し、今回の版の合格とはしない。公開は `smirror/rush` の `main` への通常 push のみ。配布物・ローカルログ・個人設定は含めない。
