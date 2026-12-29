@@ -359,7 +359,7 @@ mod tests {
         ] {
             let escaped = escape(name);
             let text = format!("printf data >{escaped}).text()");
-            let (line, suffix) = crate::language::command_expr(&text).unwrap();
+            let (line, suffix) = crate::language::command_expr(&text, &|_| false).unwrap();
             assert_eq!(suffix, ".text()", "{name}");
             let cmd = crate::parser::parse(line)
                 .unwrap()

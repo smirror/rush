@@ -36,16 +36,18 @@ fn main() -> Result<std::process::ExitCode, DynError> {
         }
         let mut source = String::new();
         input.read_to_string(&mut source)?;
-        return Ok(match language::check(&source, 0, parser::check) {
-            Ok(()) => {
-                println!("構文 OK（未実行・値と外部コマンドは未判定）");
-                std::process::ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("rush: {}", e.replace(char::is_control, " "));
-                std::process::ExitCode::from(2)
-            }
-        });
+        return Ok(
+            match language::check(&source, 0, parser::check, &|_| false) {
+                Ok(()) => {
+                    println!("構文 OK（未実行・値と外部コマンドは未判定）");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("rush: {}", e.replace(char::is_control, " "));
+                    std::process::ExitCode::from(2)
+                }
+            },
+        );
     }
     let argv = args
         .map(|s| {

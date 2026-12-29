@@ -20,7 +20,7 @@ pub trait Records {
 pub trait Host {
     // Only the host's command grammar can distinguish one foreground
     // pipeline from a command list (including quoted control operators).
-    fn single_pipeline(&self, _line: &str) -> bool {
+    fn single_pipeline(&self, _line: &str, _vars: &Variables) -> bool {
         false
     }
     fn stream(&mut self, _line: &str, _vars: &Variables) -> Result<Box<dyn Records>, String> {
@@ -289,14 +289,35 @@ pub(crate) fn identifier(s: &str) -> Result<&str, String> {
 }
 
 // 引用中の ')' やエスケープされた ')' ではコマンドを終えない。
-pub(crate) fn command_expr(expr: &str) -> Result<(&str, &str), String> {
+pub(crate) fn command_expr<'a>(
+    expr: &'a str,
+    function: &dyn Fn(&str) -> bool,
+) -> Result<(&'a str, &'a str), String> {
+    let typed_stage = |stage: &str| {
+        let name = stage
+            .trim_start_matches(SPACE)
+            .split([' ', '\t', '|', '&', '<', '>', ')'])
+            .next()
+            .unwrap_or_default();
+        !name.is_empty() && function(name)
+    };
+    let mut typed = typed_stage(expr);
+    let mut atom = false;
     let mut quote = None;
     let mut chars = expr.char_indices();
     while let Some((i, c)) = chars.next() {
         match (quote, c) {
             (None, ')') => return Ok((&expr[..i], &expr[i + 1..])),
-            (None, '\'' | '"') => quote = Some(c),
+            (None, '|' | '&') => typed = typed_stage(&expr[i + 1..]),
+            (None, '\'' | '"') => {
+                // Redirect paths still obey ordinary shell quoting.
+                atom = typed
+                    && expr[..i].ends_with(SPACE)
+                    && !expr[..i].trim_end_matches(SPACE).ends_with(['<', '>']);
+                quote = Some(c);
+            }
             (Some(q), c) if q == c => quote = None,
+            (Some('"'), '\\') if atom => (),
             (None | Some('"'), '\\') => {
                 chars.next();
             }
@@ -338,6 +359,13 @@ fn is_atom(expr: &str, head: &str, args: &str) -> bool {
 /// Keep incomplete parentheses editable and use the evaluator's delimiter
 /// rules, including quoted and escaped closing parentheses.
 pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
+    editing_command_with(line, &|_| false)
+}
+
+pub(crate) fn editing_command_with<'a>(
+    line: &'a str,
+    function: &dyn Fn(&str) -> bool,
+) -> Option<(&'a str, bool)> {
     let (head, rest) = word(line.trim_start_matches(SPACE));
     let header = rest.strip_suffix(" {").unwrap_or(rest);
     let expr = match head {
@@ -377,7 +405,7 @@ pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
         _ => (),
     }
     let command = if let Some(inner) = expr.strip_prefix('(') {
-        command_expr(inner).map_or(inner, |(command, _)| command)
+        command_expr(inner, function).map_or(inner, |(command, _)| command)
     } else {
         expr
     };
@@ -589,9 +617,12 @@ fn parse<'a>(
 }
 
 // Both evaluation and static inspection use these exact expression boundaries.
-fn capture_parts(expr: &str) -> Result<(&str, &str), String> {
+fn capture_parts<'a>(
+    expr: &'a str,
+    function: &dyn Fn(&str) -> bool,
+) -> Result<(&'a str, &'a str), String> {
     let (line, suffix) = if let Some(inner) = expr.strip_prefix('(') {
-        command_expr(inner)?
+        command_expr(inner, function)?
     } else {
         (expr, "")
     };
@@ -607,10 +638,15 @@ fn capture_parts(expr: &str) -> Result<(&str, &str), String> {
     Ok((line, suffix))
 }
 
-// No Host or Variables from the session are available to this pass. Inspect
-// both arms and function bodies, but never resolve names or expand words.
-type CheckPipeline = fn(&str, bool) -> Result<(), String>;
-pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(), String> {
+// Inspect both arms and function bodies. Only function names affect the
+// grammar; never fetch argument values, expand words or invoke the host.
+type CheckPipeline = fn(&str, bool, &dyn Fn(&str) -> bool) -> Result<(), String>;
+pub fn check(
+    source: &str,
+    offset: usize,
+    pipeline: CheckPipeline,
+    known: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
     fn atom(s: &str) -> Result<(), String> {
         if s.starts_with(['\'', '"']) {
             Variables::default().atom(s)?;
@@ -619,53 +655,74 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
         }
         Ok(())
     }
-    fn expression(expr: &str, pipeline: CheckPipeline) -> Result<(), String> {
+    fn expression(
+        expr: &str,
+        pipeline: CheckPipeline,
+        function: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
         let (head, args) = word(expr);
         match head {
             "spawn" if args.is_empty() => Err("spawn にコマンドが必要です".into()),
-            "spawn" => pipeline(args, true),
+            "spawn" => pipeline(args, true, function),
             "await" | "cancel" => atom(args),
             "++" => parts(args, atom),
             _ if is_atom(expr, head, args) => atom(expr),
-            _ => pipeline(capture_parts(expr)?.0, true),
+            _ => pipeline(capture_parts(expr, function)?.0, true, function),
         }
     }
     // Mirrors Language::command for both an ordinary statement and an if test.
-    fn command(line: &str, pipeline: CheckPipeline) -> Result<(), String> {
+    fn command(
+        line: &str,
+        pipeline: CheckPipeline,
+        function: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
         match word(line.trim_end_matches(SPACE)) {
             ("await" | "cancel", args) => atom(args),
-            _ => pipeline(line, false),
+            _ => pipeline(line, false, function),
         }
     }
-    fn walk(block: &Block, pipeline: CheckPipeline) -> Result<(), String> {
+    fn walk(
+        block: &Block,
+        pipeline: CheckPipeline,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let mut defined = std::collections::HashSet::new();
         for (n, stmt) in block {
+            if let Statement::Define(name, _) = stmt {
+                defined.insert(name.as_str());
+            }
+            let function = |name: &str| defined.contains(name) || known(name);
             let result = match stmt {
-                Statement::Command(line) | Statement::Try(line) => command(line, pipeline),
-                Statement::Let(_, expr) => expression(expr, pipeline),
+                Statement::Command(line) | Statement::Try(line) => {
+                    command(line, pipeline, &function)
+                }
+                Statement::Let(_, expr) => expression(expr, pipeline, &function),
                 Statement::If(test, _, _) => {
                     let (left, rest) = word(test);
                     let (op, right) = word(rest);
                     if matches!(op, "==" | "!=") {
                         atom(left).and_then(|_| atom(right))
                     } else {
-                        command(test, pipeline)
+                        command(test, pipeline, &function)
                     }
                 }
-                Statement::Stream(_, _, cmd, _) => pipeline(cmd, true),
-                Statement::For(_, expr, _) if expr.starts_with('(') => expression(expr, pipeline),
+                Statement::Stream(_, _, cmd, _) => pipeline(cmd, true, &function),
+                Statement::For(_, expr, _) if expr.starts_with('(') => {
+                    expression(expr, pipeline, &function)
+                }
                 Statement::For(_, expr, _) => atom(expr),
                 Statement::Define(..) | Statement::Return(_) => Ok(()),
             };
             result.map_err(|e| format!("{n} 行目: {e}"))?;
             match stmt {
                 Statement::If(_, a, b) => {
-                    walk(a, pipeline)?;
-                    walk(b, pipeline)?;
+                    walk(a, pipeline, &function)?;
+                    walk(b, pipeline, &function)?;
                 }
                 Statement::For(_, _, body) | Statement::Stream(_, _, _, body) => {
-                    walk(body, pipeline)?
+                    walk(body, pipeline, &function)?
                 }
-                Statement::Define(_, f) => walk(&f.body, pipeline)?,
+                Statement::Define(_, f) => walk(&f.body, pipeline, &function)?,
                 _ => (),
             }
         }
@@ -675,7 +732,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
         return Err(format!("{} 行目: NUL 文字は使えません", i + offset + 1));
     }
     let (body, _) = parse(&mut (offset..).zip(source.lines()), 0, false, false)?;
-    walk(&body, pipeline)
+    walk(&body, pipeline, known)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -944,7 +1001,7 @@ impl Language {
         let [(_, Statement::Command(body))] = f.body.as_slice() else {
             return launch(host, line, &self.vars);
         };
-        if composed(args) || !host.single_pipeline(body) {
+        if composed(args) || !host.single_pipeline(body, &self.vars) {
             return launch(host, line, &self.vars);
         }
         let scope = self.vars.bind(&f, arguments(args))?;
@@ -996,7 +1053,7 @@ impl Language {
         if is_atom(expr, head, args) {
             return self.vars.atom(expr);
         }
-        let (line, suffix) = capture_parts(expr)?;
+        let (line, suffix) = capture_parts(expr, &|name| self.vars.has_function(name))?;
         let id =
             self.with_pipeline(host, line, |host, cmd, vars| host.capture(cmd, vars, false))?;
         let out = Value::Output(Arc::new(host.wait(id, false)?));

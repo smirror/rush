@@ -1,5 +1,6 @@
 """Function stage semantics: same typed atoms, independent scope, real pipes."""
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -70,6 +71,53 @@ def short_circuit(root):
             assert stream.stderr.startswith(err) and (b'stream:' in stream.stderr) == bool(status), (body, stream)
             assert not (root/'wrong').exists(), body
     print('PASS 6 short-circuit bodies x direct/nested x run/capture/spawn/stream: argv, bytes, status, no fallback')
+
+
+def quoted_atoms(root):
+    from composition_pty import RUSH
+    tool(root, 'show', 'touch fallback')
+    tool(root, 'emit', r'''printf '%s:' "$#"; printf '<%s>' "$@"''')
+    definition = 'fn show x {\nemit $x\nreturn 0\n}\n'
+    for quote, value in [('"', 'end\\'), ("'", 'end\\'), ('"', 'a) | && > $x * 終\\'),
+                         ('"', 'two\\\\'), ('"', ''), ("'", '" and ) \\')]:
+        call = 'show ' + quote + value + quote
+        expected = b'1:<' + value.encode() + b'>'
+        for expr in [call, 'let r = '+call+'\ncat <<< $r.stdout',
+                     'let j = spawn '+call+'\nlet r = await j\ncat <<< $r.stdout',
+                     'for x in stream chunks '+call+' {\ncat <<< $x\n}',
+                     call+' | cat', 'true | '+call+' | cat', 'true | '+call,
+                     'let v = (true | '+call+' | cat).text()\nprintf %s $v']:
+            r = run(root, definition + expr)
+            assert (r.stdout, r.stderr, r.returncode) == (expected, b'', 0), (expr, r)
+            checked = subprocess.run([RUSH, '--check', 'test.rush'], cwd=root, env=dict(HOME=str(root), PATH='/usr/bin:/bin'),
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            assert checked.returncode == 0, (expr, checked.stderr)
+    multi = definition + 'fn pair left right {\nemit $left $right\nreturn 0\n}\n'
+    pair = r'''pair "first \" "second\"'''
+    for expr in [pair, 'let r = '+pair+'\ncat <<< $r.stdout', 'true | '+pair+'|cat']:
+        r = run(root, multi + expr)
+        assert (r.stdout, r.stderr, r.returncode) == (b'2:<first \\><second\\>', b'', 0), (expr, r)
+    # The same sequence is not a closed string for an external command or path.
+    for expr in ['emit "end\\"', 'unknown "end\\"', 'show "ok" > "end\\"',
+                 'true | show "bad', 'show "bad | touch wrong']:
+        r = run(root, definition + expr)
+        assert r.returncode != 0 and r.stdout == b'', (expr, r)
+    r = run(root, definition + r'''emit "end\"ok" | cat''')
+    assert (r.stdout, r.returncode) == (b'1:<end"ok>', 0), r
+    assert not (root/'fallback').exists() and not (root/'wrong').exists()
+
+    def check(fd, command, until):
+        command(definition.rstrip())
+        for expr in ['show "end\\" | cat', 'let r = (show "end\\")']:
+            os.write(fd, b'\x1b[200~'+expr.encode()+b'\x1b[201~')
+            until('[未実行] '.encode())
+            text = until(b'\x1b[').decode()
+            assert '関数 "show"' in text and '閉じ' not in text, (expr, text)
+            os.write(fd, b'\x03')
+            until(b'\x1b[?2004l')
+            until(b'%> ')
+    session(str(root), check)
+    print('PASS 6 quoted atoms x 8 modes: exact argv/output, --check, PTY, shell escapes and malformed inputs')
 
 
 def stages(root):
@@ -155,6 +203,49 @@ def interactive(root):
     print('PASS Ctrl+C/cancel: function stages including nested stream producer/body/spawn, child gone, REPL restored')
 
 
+def pin_collision(root):
+    (root/'.rushrc').write_text('path prepend .\n')
+    dest = root/'out'
+    dest.write_bytes(b'untouched')
+    for name in ['printf', 'pin', 'cat', 'p']:
+        tool(root, name, 'touch launched')
+
+    def check(fd, command, until):
+        def hint(line):
+            os.write(fd, b'\x1b[200~'+line.encode()+b'\x1b[201~')
+            until('[未実行] '.encode())
+            text = until(b'\x1b[').decode()
+            unchanged()
+            return text
+
+        def unchanged():
+            assert dest.read_bytes() == b'untouched'
+            assert not (root/'launched').exists() and not (root/'invoked').exists()
+
+        command('alias p pin')
+        command('alias fixed pin result printf')
+        for line in ['p result printf ok > out', 'fixed ok > out']:
+            assert '結果を固定' in hint(line)
+            os.write(fd, b'\x03')
+            until(b'\x1b[?2004l')
+            until(b'%> ')
+        command('fn pin {\ntouch invoked\n}')
+        command('alias late pin')
+        for line in ['p result printf ok > out', 'fixed ok > out', 'late result printf ok > out',
+                     'p result printf ok | cat > out', 'cat > out | p result printf ok',
+                     'let r = p result printf ok > out']:
+            text = hint(line)
+            assert '関数・実行不可' in text and '結果を固定' not in text and '上書き' not in text, (line, text)
+            assert 'この位置で関数' in command(''), line
+            unchanged()
+        assert '関数 "pin"' in hint('pin')
+        command('')
+        assert (root/'invoked').exists() and not (root/'launched').exists()
+
+    session(str(root), check)
+    print('PASS pin aliases before/after function collision, downstream and capture refusal, no write/launch')
+
+
 def preview(root):
     (root/'existing').write_bytes(b'original')
     (root/'data').write_bytes(b'iii\n')
@@ -214,7 +305,7 @@ def preview(root):
 
 
 if __name__ == '__main__':
-    for case in (capture, short_circuit, stages, interactive, preview):
+    for case in (capture, short_circuit, quoted_atoms, stages, interactive, pin_collision, preview):
         with tempfile.TemporaryDirectory(prefix='rush-functions-') as home:
             case(Path(home))
         assert not Path(home).exists()

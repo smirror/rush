@@ -201,7 +201,7 @@ fn delimiter(ch: char) -> bool {
 }
 
 /// 隣接する引用部分も一つの引数。展開結果を構文として再解釈しない。
-fn word(input: &mut Input) -> Result<Word, ParseError> {
+fn word(input: &mut Input, atom: bool) -> Result<Word, ParseError> {
     let mut source = String::new();
     let mut value = String::new();
     let mut quote = None;
@@ -218,6 +218,9 @@ fn word(input: &mut Input) -> Result<Word, ParseError> {
                 literal = true;
             }
             (Some(q), c) if q == c => quote = None,
+            // Typed function arguments are bound from `source` by Variables::atom.
+            // A backslash inside either quote is data, including the last byte.
+            (Some('"'), '\\') if atom => value.push(ch),
             (None, '\\') | (Some('"'), '\\') => {
                 literal = true;
                 let next = input
@@ -260,7 +263,7 @@ fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseErro
         Some(&c) if delimiter(c) => return Err(ParseError::Invalid("ファイル名が必要です")),
         _ => (),
     }
-    let path = word(input)?;
+    let path = word(input, false)?;
     if !path.literal && path.value.starts_with("...$") {
         return Err(ParseError::Invalid("配列展開は引数専用です"));
     }
@@ -279,8 +282,8 @@ fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseErro
 }
 
 /// 行全体が有効な場合のみ実行計画を返す。
-pub fn capture(line: &str) -> Result<Pipeline<Word>, String> {
-    let plans = parse(line).map_err(|e| e.to_string())?;
+pub fn capture(line: &str, function: &dyn Fn(&str) -> bool) -> Result<Pipeline<Word>, String> {
+    let plans = parse_with(line, function).map_err(|e| e.to_string())?;
     let [plan] = <[_; 1]>::try_from(plans).map_err(|_| "式には単一のパイプラインが必要です")?;
     if plan.background {
         return Err("式では & の代わりに spawn を使ってください".into());
@@ -288,15 +291,24 @@ pub fn capture(line: &str) -> Result<Pipeline<Word>, String> {
     Ok(plan)
 }
 
-pub fn check(line: &str, captured: bool) -> Result<(), String> {
+pub fn check(line: &str, captured: bool, function: &dyn Fn(&str) -> bool) -> Result<(), String> {
     if captured {
-        capture(line).map(drop)
+        capture(line, function).map(drop)
     } else {
-        parse(line).map(drop).map_err(|e| e.to_string())
+        parse_with(line, function)
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 }
 
 pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
+    parse_with(line, &|_| false)
+}
+
+pub fn parse_with(
+    line: &str,
+    function: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Pipeline<Word>>, ParseError> {
     use ParseError::{Incomplete, Invalid};
     if line.contains('\0') {
         return Err(Invalid("NUL 文字は使えません"));
@@ -330,7 +342,7 @@ pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
                         }
                         input.nth(2);
                         skip_space(&mut input);
-                        let token = word(&mut input)?;
+                        let token = word(&mut input, false)?;
                         if token.literal
                             || !token.value.starts_with(['$', '@'])
                             || token.value.len() < 2
@@ -378,7 +390,8 @@ pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
                 };
             }
             Some(_) => {
-                let arg = word(&mut input)?;
+                let atom = !command.program.source.is_empty() && function(&command.program.source);
+                let arg = word(&mut input, atom)?;
                 if command.program.value.is_empty() {
                     if arg.value.is_empty() {
                         return Err(Invalid("コマンド名が空です"));
