@@ -302,6 +302,7 @@ pub(crate) fn command_expr<'a>(
         !name.is_empty() && function(name)
     };
     let mut typed = typed_stage(expr);
+    let mut redirect = false;
     let mut atom = false;
     let mut quote = None;
     let mut chars = expr.char_indices();
@@ -313,9 +314,7 @@ pub(crate) fn command_expr<'a>(
             (None, '|' | '&') => typed = typed_stage(&expr[i + 1..]),
             (None, '\'' | '"') => {
                 // Redirect paths still obey ordinary shell quoting.
-                atom = typed
-                    && expr[..i].ends_with(SPACE)
-                    && !expr[..i].trim_end_matches(SPACE).ends_with(['<', '>']);
+                atom = typed && expr[..i].ends_with(SPACE) && !redirect;
                 quote = Some(c);
             }
             (Some(q), c) if q == c => quote = None,
@@ -324,6 +323,10 @@ pub(crate) fn command_expr<'a>(
                 chars.next();
             }
             _ => (),
+        }
+        // Only an unescaped operator can put the next word in path position.
+        if quote.is_none() && !SPACE.contains(&c) {
+            redirect = matches!(c, '<' | '>');
         }
     }
     Err("コマンドを閉じる ) が必要です".into())

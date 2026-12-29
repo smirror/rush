@@ -13,13 +13,24 @@ def parity(home):
     program = '\n'.join(['let r = ' + pipe, 'pin-from rows r.stdout',
                          'table rows json', 'cat @file:rows > actual',
                          'for row in r.json() {', "printf '<%s>\\n' $row.name", '}',
-                         'echo $r.status > status'])
+                         'echo $r.status > status',
+                         'let bad = ./fail | cat', 'cat <<< $bad.stdout > raw',
+                         'cat <<< $bad.stderr > errors',
+                         'printf "%s\\n" ...$bad.statuses $bad.status > codes'])
     for mode in ['script', 'editor']:
         root = Path(home)/mode
         root.mkdir()
         tool = root/'producer'
         tool.write_text("#!/bin/sh\necho once >> count\nprintf '%s\\0' \"$@\" > args\ncat input\n")
         tool.chmod(0o700)
+        failure = root/'fail'
+        failure.write_text(r'''#!/bin/sh
+echo once >> attempts
+printf 'out\000\377\n'
+printf 'err\000\376\n' >&2
+exit 17
+''')
+        failure.chmod(0o700)
         (root/'input').write_bytes(payload)
         if mode == 'script':
             (root/'example.rush').write_text(program)
@@ -31,9 +42,20 @@ def parity(home):
                 assert 'name\ntwo words\n<two words>\n' in output, repr(output[-140:])
             session(str(root), check)
         for name, expected in [('count', b'once\n'), ('args', b'two words\0\0-e\0*\0@name\0'),
-                               ('actual', payload), ('status', b'0\n')]:
+                               ('actual', payload), ('status', b'0\n'), ('attempts', b'once\n'),
+                               ('raw', b'out\0\xff\n'), ('errors', b'err\0\xfe\n'), ('codes', b'17\n0\n0\n')]:
             assert (root/name).read_bytes() == expected, (mode, name)
     print('PASS: identical script and editor pipeline, argv, JSON, bytes, status and single launch')
+
+
+def redraw(fd, until, keys):
+    # Inspect only the final repaint, never a stale match from before Alt-L/Tab.
+    os.write(fd, (keys + '\x0c\x03').encode())
+    before = until(b'\x1b[H\x1b[J')
+    frame = until(b'\x1b[?2004l')
+    until(b'%> ')
+    assert b'PRIVATE-BODY' not in before + frame
+    return frame.decode()
 
 
 def toggle(home):
@@ -61,6 +83,18 @@ def toggle(home):
         for expr in ['true && echo keep', 'false || echo keep']:
             assert 'keep' in command(expr + key)
         assert 'from file' in command('echo $r.text()')
+
+        command('alias blocked cd')
+        for expr in ['true &', 'echo ok | blocked', 'echo ' + 'x ' * 95 + 'y']:
+            frame = redraw(fd, until, expr + key)
+            assert '%> ' + expr in frame and 'let r =' not in frame, frame
+        command('alias blocked cat')
+        expr = "blocked < 'in' | cat 2>&1 > later"
+        frame = redraw(fd, until, expr + key)
+        assert 'let r = ' + expr in frame and 'stdin=<file, stdout/stderr 各8 MiB' in frame, frame
+        frame = redraw(fd, until, expr + key + key)
+        assert '%> ' + expr in frame and 'stdin=' not in frame, frame
+        assert not (root/'later').exists()
 
         # One write, not bracketed paste. Check the final preview, redraw
         # volume, and a separately typed key before committing the edit.
@@ -99,11 +133,31 @@ def typed(home):
         assert 'true' in edit('flow \t','flow 1')
         command("pin records printf '[1,2]'")
         assert 'value' in edit('echo one\ntable rec\t','table records',' json')
+        command('alias show table')
+        assert 'value' in edit('show rec\t','show records',' json')
+        assert "table 'recZ" in redraw(fd, until, "table 'rec\tZ")
+        command('alias table echo')
+        assert 'table records jsZ' in redraw(fd, until, 'table records js\tZ')
+        command('unalias table')
         command('unpin records')
         edit('table rec\tZ','table recZ')
+        command('alias await echo')
+        command('let job = spawn true')
+        assert 'try: await job' in redraw(fd, until, 'try: await jo\t')
+        assert 'for x in await joZ' in redraw(fd, until, 'for x in await jo\tZ')
+        assert 'await\u3000joZ' in redraw(fd, until, 'await\u3000jo\tZ')
+        edit('try: await $jo\t','try: await $job')
+        edit('cancel jo\tZ','cancel joZ')
         command('let job = spawn printf PRIVATE-BODY')
         edit('let r = await jo\t','await job')
         edit('await jo\tZ','await joZ')
+        assert '12' in edit('echo $r.le\t','echo $r.len()')
+        assert 'PRIVATE-BODY' in edit('echo $r.tex\t','echo $r.text()')
+        assert 'PRIVATE-BODY' in edit('cat <<< $r.stdo\t','cat <<< $r.stdout')
+        assert 'pin-from copy r.stdout' in redraw(fd, until, 'pin-from copy r.stdo\t')
+        assert '(echo $r.duration' in redraw(fd, until, 'let x = (echo $r.dur\t')
+        for prefix in ["echo '$r.tex", 'echo "$r.tex', 'let x = (echo $r.tex', 'cat <<< $r.tex']:
+            assert prefix + 'Z' in redraw(fd, until, prefix + '\tZ'), prefix
         edit('let n = r.dur\t','let n = r.duration')
         edit('let t = r.tex\t','let t = r.text()')
         assert 'PRIVATE-BODY' in command('echo $t')
@@ -130,6 +184,11 @@ def static_check(home):
         assert p.returncode == code and not (root/'marker').exists(), p
         return p.stderr + p.stdout
 
+    (root/'linked').symlink_to('fifo')
+    for path in ['fifo', 'linked']:
+        rejected = subprocess.run([RUSH, '--check', path], cwd=root, env=dict(HOME=home, PATH='/usr/bin:/bin'),
+                                  capture_output=True, timeout=3)
+        assert rejected.returncode == 1, rejected
     assert expected in inspect(prefix + invalid, 2)
     assert '2 行目'.encode() in inspect(prefix + 'let 3bad = true', 2)
     assert '未判定'.encode() in inspect(prefix + 'missing $x *.absent @file:absent < fifo\nlet r = cat < fifo\nread', 0)
@@ -142,6 +201,25 @@ def static_check(home):
         inspect(prefix + valid, 0)
 
     def check(fd, command, until):
+        # An accepted Enter line and a Ctrl+J line belong to the same block.
+        # Inspect the final repaint: a partially typed return can be invalid.
+        headers = ['fn f {', 'if true {', 'printf bad > marker']
+        for separate in [False, True]:
+            for line, code in [('return 23', 0), ('return 256', 2)]:
+                reason = inspect('\n'.join([*headers, line, '}', '}']), code).strip().removeprefix(b'rush: ')
+                if separate:
+                    for header in headers:
+                        command(header, False)
+                        until(b'... ')
+                frame = redraw(fd, until, line if separate else '\n'.join([*headers, line]))
+                assert '先行行が未確定' in frame and '関数内専用' not in frame, frame
+                if code:
+                    assert reason.startswith('4 行目: '.encode()) and reason.decode() in frame, frame
+                else:
+                    assert '行目:' not in frame, frame
+                assert not (root/'marker').exists()
+            assert '関数内専用' in redraw(fd, until, 'return 23')
+        print('PASS: --check and live nested return diagnostics match for Enter and Ctrl+J; no write')
         for line in invalid_lines:
             source_text = prefix + line + ('\n}' if line.endswith(' {') else '')
             reason = inspect(source_text, 2).strip().removeprefix(b'rush: ')

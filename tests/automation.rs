@@ -50,6 +50,24 @@ fn argv_is_not_shell_syntax() {
     }
 }
 
+#[test]
+fn invalid_argv_stops_before_the_first_statement() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("script.rush"), "printf started > marker").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .args(["script.rush", "valid"])
+        .arg(std::ffi::OsStr::from_bytes(b"bad\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("UTF-8"));
+    assert!(!dir.join("marker").exists());
+}
+
 // Run the published example itself so its failure handling cannot drift.
 fn report() -> &'static str {
     include_str!("../docs/automation.md")

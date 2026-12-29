@@ -258,7 +258,7 @@ impl Shell {
             }
             if let Some(live) = rl.helper_mut() {
                 live.configure(&self.settings);
-                live.line_offset = source.lines().count();
+                live.set_prefix(&source);
                 live.refresh(language, &self.workspace, &self.timeline, |id| {
                     self.captures.contains_key(&id)
                 });
@@ -299,15 +299,7 @@ impl Shell {
             if interactive {
                 rl.add_history_entry(line.as_str())?;
             }
-            for part in line.lines().map(str::trim) {
-                if part == "}" {
-                    depth = depth.saturating_sub(1);
-                } else if part.ends_with(" {")
-                    && matches!(part.split_whitespace().next(), Some("if" | "for" | "fn"))
-                {
-                    depth += 1;
-                }
-            }
+            depth = crate::live::block_depth(depth, &line);
             source.push_str(&line);
             source.push('\n');
             if depth == 0 {
@@ -341,16 +333,18 @@ impl Shell {
             let record = !matches!(first.program.as_str(), "timeline" | "flow");
             // Resolve the inner command once, before both recording and launch.
             let pin = if first.program == "pin" && first.invocation.is_none() {
-                if let Err(error) = dispatch::pin_usage(&first.args, plan.background) {
-                    eprintln!("rush: {error}");
-                    self.status = 1;
-                    continue;
-                }
+                // An alias can introduce pin or replace it with an external command.
+                // Check list positions only after dispatch, even for a one-item list.
                 if let Some(pos) = &mut first.first_list {
                     if *pos < 2 {
                         return Err("pin の固定名とコマンド名にリスト展開は使えません".into());
                     }
                     *pos -= 2;
+                }
+                if let Err(error) = dispatch::pin_usage(&first.args, plan.background) {
+                    eprintln!("rush: {error}");
+                    self.status = 1;
+                    continue;
                 }
                 let name = first.args.remove(0);
                 first.program = first.args.remove(0);

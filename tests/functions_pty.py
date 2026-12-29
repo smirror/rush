@@ -107,6 +107,17 @@ def quoted_atoms(root):
         checked = check_file()
         assert checked.returncode != 0, (expr, checked)
 
+    for suffix in ['>', '<']:
+        call = 'show > out\\' + suffix + r''' "end\"'''
+        for expr in [call, 'let r = ('+call+').text()']:
+            r = run(root, definition + expr)
+            assert (r.returncode, r.stderr, r.stdout) == (0, b'', b''), (expr, r)
+            dest = root/('out'+suffix)
+            assert dest.read_bytes() == b'1:<end\\>', expr
+            dest.unlink()
+            checked = check_file()
+            assert checked.returncode == 0, (expr, checked.stderr)
+
     multi = definition + 'fn pair left right {\nemit $left $right\nreturn 0\n}\n'
     pair = r'''pair "first \" "second\"'''
     for expr in [pair, 'let r = '+pair+'\ncat <<< $r.stdout', 'true | '+pair+'|cat']:
@@ -133,6 +144,38 @@ def quoted_atoms(root):
             until(b'%> ')
     session(str(root), check)
     print('PASS 6 quoted atoms x 9 modes: exact argv/output, --check, PTY, 2>&1, shell escapes and malformed inputs')
+
+
+def resolved_spread(root):
+    tool(root, 'record', r'''echo called >> calls; printf '%s\0' "$@"''')
+    tool(root, 'pin', 'touch fallback')
+    values = ['two words', '', 'a\nb', '*', '@bad', '>', '...$argv']
+    source = """alias pin record
+let label = (printf 'a > b\\n').text()
+let option = ++ '--name=' $label
+"""
+    for call, args in [
+        ('pin ...$argv', values),
+        ('pin $option ...$argv', ['--name=a > b\n', *values]),
+        (r"""pin '...$argv' "...$argv" \...$argv""", ['...$argv'] * 3),
+    ]:
+        expected = b''.join(arg.encode() + b'\0' for arg in args)
+        for expr in ['try: '+call, 'let r = '+call+'\ncat <<< $r.stdout']:
+            r = run(root, source + expr, values)
+            assert (r.returncode, r.stdout, r.stderr) == (0, expected, b''), (expr, r)
+            assert (root/'calls').read_bytes() == b'called\n'
+            (root/'calls').unlink()
+    definition = source + 'fn pin items {\nrecord local ...$items\nreturn 37\n}\n'
+    for expr in ['try: pin argv\ntouch continued', 'let r = pin argv\ncat <<< $r.stdout\nexit $r.status']:
+        r = run(root, definition + expr, values)
+        assert r.returncode == 37 and r.stdout == b'local\0' + b''.join(v.encode()+b'\0' for v in values), r
+        assert (root/'calls').read_bytes() == b'called\n' and not (root/'continued').exists()
+        (root/'calls').unlink()
+    for call in ['pin ...$argv', 'alias p pin\np ...$argv', 'alias p pin key\np ...$argv']:
+        r = run(root, call+'\ntouch continued', ['record'])
+        assert r.returncode == 2 and not (root/'continued').exists(), (call, r)
+    assert not (root/'calls').exists() and not (root/'fallback').exists()
+    print('PASS resolved pin vs alias: literal and expanded argv, concat, try, capture, no list-selected command')
 
 
 def stages(root):
@@ -320,7 +363,7 @@ def preview(root):
 
 
 if __name__ == '__main__':
-    for case in (capture, short_circuit, quoted_atoms, stages, interactive, pin_collision, preview):
+    for case in (capture, short_circuit, quoted_atoms, resolved_spread, stages, interactive, pin_collision, preview):
         with tempfile.TemporaryDirectory(prefix='rush-functions-') as home:
             case(Path(home))
         assert not Path(home).exists()

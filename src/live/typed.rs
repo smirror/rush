@@ -79,8 +79,8 @@ impl Candidates {
             Some(Binding::Result) if !field.contains('.') => (
                 field,
                 &[
-                    "status", "duration", "stdout", "stderr", "stages", "statuses", "bytes()",
-                    "text()", "lines()", "paths0()", "json()",
+                    "status", "duration", "stdout", "stderr", "stages", "statuses", "len()",
+                    "bytes()", "text()", "lines()", "paths0()", "json()",
                 ],
             ),
             Some(Binding::Result | Binding::Bytes) if !bytes_only => {
@@ -105,30 +105,34 @@ impl Candidates {
     }
 
     pub(super) fn statement(&self, line: &str, pos: usize) -> Option<Matches> {
-        let (head, tail) = line.trim_start().split_once(char::is_whitespace)?;
-        let rest = tail.trim_start();
+        let space = [' ', '\t'];
+        let (head, tail) = line.trim_start_matches(space).split_once(space)?;
+        let rest = tail.trim_start_matches(space);
+        let jobs = |args: &str| choices(pos, args.strip_prefix('$').unwrap_or(args), &self.jobs);
         let expr = match head {
-            "await" | "cancel" => return Some(choices(pos, rest, &self.jobs)),
+            "await" | "cancel" => return Some(jobs(rest)),
             "let" => {
                 let (name, rhs) = rest.split_once('=')?;
-                language::identifier(name.trim()).ok()?;
-                rhs.trim_start()
+                language::identifier(name.trim_matches(space)).ok()?;
+                rhs.trim_start_matches(space)
             }
             "for" => {
-                let (name, tail) = rest.split_once(char::is_whitespace)?;
+                let (name, tail) = rest.split_once(space)?;
                 language::identifier(name).ok()?;
-                let ("in", rhs) = tail.trim_start().split_once(char::is_whitespace)? else {
+                let ("in", rhs) = tail.trim_start_matches(space).split_once(space)? else {
                     return None;
                 };
-                rhs.trim_start()
+                rhs.trim_start_matches(space)
             }
-            "if" => rest,
+            "if" | "try:" => rest,
             _ => return None,
         };
-        if let Some(("await" | "cancel", args)) = expr.split_once(char::is_whitespace) {
-            return Some(choices(pos, args.trim_start(), &self.jobs));
+        if head != "for"
+            && let Some(("await" | "cancel", args)) = expr.split_once(space)
+        {
+            return Some(jobs(args.trim_start_matches(space)));
         }
-        if expr.contains(char::is_whitespace) {
+        if head == "try:" || expr.contains(space) {
             return None;
         }
         self.fields(expr, pos, false)
@@ -137,7 +141,11 @@ impl Candidates {
     pub(super) fn argument(&self, edit: &Edit<'_>, pos: usize) -> Option<Matches> {
         let prefix = edit.prefix;
         if prefix.starts_with('$') {
-            return self.fields(prefix, pos, false);
+            let (at, mut names) = self.fields(prefix, pos, false)?;
+            if matches!(edit.redirect, Some(("<<<", _))) {
+                names.retain(|name| matches!(name.as_str(), "stdout" | "stderr" | "bytes()"));
+            }
+            return Some((if names.is_empty() { pos } else { at }, names));
         }
         if edit.redirect.is_some() {
             return None;

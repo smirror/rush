@@ -374,15 +374,21 @@ pin-from saved t.stdout
 cat <<< @saved > two
 cat <<< $r.stderr > err
 let blank = true
-cat <<< $blank.stdout
+cat <<< $blank.stdout > empty
 head -c 1 <<< $r.stdout
 '''
     result=run(root,source)
     assert result.returncode==0 and result.stdout.endswith(b'\0'),result
+    assert (root/'empty').read_bytes()==b''
     assert (root/'one').read_bytes()==(root/'two').read_bytes()==data
     assert (root/'err').read_bytes()==b'err\0\xff\n' and (root/'count').read_text()=='once\n'
     for bad in ['get < data <<< @saved','get <<< @saved < data','get | cat <<< @saved','get <<< @saved <<< @saved','get <<< @file:saved']:
         assert run(root,bad).returncode and (root/'count').read_text()=='once\n'
+    # At the capture limit the feeder must deliver every byte, including the tail.
+    limit_data=bytes(range(256))*32768
+    (root/'limit').write_bytes(limit_data)
+    r=run(root,'let r = cat limit\ncat <<< $r.stdout')
+    assert r.returncode==0 and r.stdout==limit_data,(r.returncode,len(r.stdout),r.stderr)
     tool(root,'hold','echo $$ > pid; echo WAITING; exec sleep 10')
     def check(fd,command,until):
         command('let r = cat data')
@@ -484,6 +490,7 @@ else:
         checks.append(('await','ignore_int'))
         # EOF on stream stdout must not release the group if stdin is blocked.
         checks.append(('stream','./handoff input <<< $r.stdout'))
+        checks.append(('direct','./handoff input ignore <<< $r.stdout'))
         for source in ['./handoff input ignore <<< $r.stdout','./handoff input ignore <<< $r.stdout | cat','let nested = ./handoff output ignore','let nested = ignore_int','pin rows ./handoff output ignore','let task = spawn ignore_int\nlet nested = await task']:
             checks.append(('body',source))
         for action,source in checks:
@@ -491,6 +498,8 @@ else:
                 command('let job = spawn '+source)
             elif action=='body':
                 os.write(fd,('for x in stream lines ./produce {\n'+source+'\n}\r').encode())
+            elif action=='direct':
+                command(source,False)
             elif action=='stream':
                 os.write(fd,('for x in stream lines '+source+' {\nlet y = $x\n}\r').encode())
             else:
@@ -593,6 +602,21 @@ def failure(root):
     print('PASS try: await raw diagnostic + exit 37, 14 wrapper cases, conversion errors and REPL recovery')
 
 
+def descriptor_count(pid):
+    """Inspect only our live rush process, not an exec'ed child with CLOEXEC fds closed."""
+    import sys
+    if sys.platform != 'darwin':
+        return len(os.listdir(f'/proc/{pid}/fd'))
+    # PROC_PIDLISTFDS returns one proc_fdinfo (int32 fd, uint32 type) per fd.
+    # Allocate more than the test process's 32-fd limit and reject truncation.
+    import ctypes
+    entries=ctypes.create_string_buffer(64*8)
+    proc=ctypes.CDLL('/usr/lib/libproc.dylib',use_errno=True)
+    size=proc.proc_pidinfo(pid,1,0,entries,len(entries))
+    assert 24<=size<len(entries) and size%8==0,(size,ctypes.get_errno())
+    return size//8
+
+
 def stream(root):
     # Without early delivery the producer times out before emitting the second row.
     tool(root,'handshake',r'''printf 'first\n'
@@ -617,6 +641,12 @@ printf 'second\r\nlast' ''')
         (root/'items').write_bytes(data)
         r=run(root,'for x in stream lines cat items {\ntouch missed\n}')
         assert r.returncode==2 and expected in r.stderr and not (root/'missed').exists(),r
+    # CR counts towards the limit even though CRLF is stripped. Avoid passing
+    # the large string in argv, where the OS has a separate, smaller limit.
+    for size,code in [(1048575,0),(1048576,2)]:
+        (root/'items').write_bytes(b'x'*size+b'\r\n')
+        r=run(root,'for x in stream lines cat items {\necho ok\n}')
+        assert r.returncode==code and r.stdout==(b'' if code else b'ok\n'),r
     # Compare the interpreter process alone across 16x input sizes.
     import sys
     script=root/'test.rush'
@@ -634,12 +664,24 @@ printf 'second\r\nlast' ''')
     print('stream peak KiB (1/16 MiB):',peaks)
     assert peaks[1]-peaks[0]<8192,peaks
     tool(root,'block','echo $$ > stream_pid; echo ready; exec sleep 10')
-    def reaped():
+    def reaped(marker='stream_pid'):
         try:
-            os.kill(int((root/'stream_pid').read_text()),0)
+            os.kill(int((root/marker).read_text()),0)
         except ProcessLookupError:
             return
-        raise AssertionError('producer not reaped')
+        raise AssertionError(('not reaped',marker))
+    # One stopped stage is enough to block the other stage and the feeder.
+    # Neither a producer nor a synchronous body can be resumed with fg.
+    tool(root,'feed','echo $$ > feeder; exec cat')
+    tool(root,'stopper','head -c 1 > /dev/null; echo $$ > stopped; kill -STOP $$')
+    pipeline='feed <<< $r.stdout | stopper'
+    (root/'items').write_bytes(b'x'*1048576)
+    for producer,body,code in [(pipeline,'true',2),('block','try: '+pipeline,1)]:
+        r=run(root,'let r = cat items\nfor x in stream lines '+producer+' {\n'+body+'\n}\ntouch missed')
+        assert r.returncode==code and '停止'.encode() in r.stderr and not (root/'missed').exists(),r
+        reaped('feeder')
+        reaped('stopped')
+        if producer=='block': reaped()
     r=run(root,'for x in stream lines block {\ntry: false\n}\ntouch missed')
     assert r.returncode==1 and not (root/'missed').exists(),r
     reaped()
@@ -686,7 +728,44 @@ printf 'second\r\nlast' ''')
         gone(leader)
         assert 'alive' in command('echo alive')
     session(str(root),check)
-    print('PASS stream handshake, limits, boundary, producer errors, immediate Ctrl-C x5 and inherited stdout')
+
+    # Keep the same interpreter alive across failures: each iteration must
+    # release the stream pipe, group lease and blocked byte-input writer.
+    import resource
+    def failures(fd,command,until):
+        command('let r = cat items')
+        command("/bin/sh -c 'echo $PPID > shell_pid'")
+        shell_pid=int((root/'shell_pid').read_text())
+        initial=descriptor_count(shell_pid)
+        tool(root,'hold_input','echo $$ > stream_pid; echo HOLDING >&2; exec sleep 10')
+        for name,line in [('byte input','./hold_input <<< $r.stdout'),
+                          ('stream','for x in stream lines ./hold_input <<< $r.stdout {\ntouch missed\n}')]:
+            counts=[]
+            for _ in range(32):
+                os.write(fd,(line+'\r').encode())
+                until(b'HOLDING\r\n')
+                os.write(fd,b'\x03')
+                until(b'%> ')
+                reaped()
+                counts.append(descriptor_count(shell_pid))
+            assert counts==[initial]*32,(name,initial,counts)
+            assert command('wc -c <<< $r.stdout').strip().split()[0]=='1048576'
+            print(f'PASS same shell {shell_pid} {name}: Ctrl+C x32; child gone; fds {initial} -> {min(counts)}..{max(counts)}; 1 MiB reused')
+        tool(root,'invalid',r"echo $$ > stream_pid; printf '\377\n'; exec sleep 10")
+        for _ in range(32):
+            output=command('for x in stream lines ./invalid <<< $r.stdout {\ntouch missed\n}')
+            assert 'UTF-8' in output,output
+            reaped()
+        assert descriptor_count(shell_pid)==initial
+        assert not (root/'missed').exists()
+        assert command('wc -c <<< $r.stdout').strip().split()[0]=='1048576'
+    limits=resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE,(32,limits[1]))
+        session(str(root),failures)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE,limits)
+    print('PASS stream handshake, limits, partial stops, FD cleanup, producer errors, immediate Ctrl-C x5 and inherited stdout')
 
 
 def workflow(root):

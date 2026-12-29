@@ -25,7 +25,8 @@ const PATH: &[&str] = &["./"];
 pub struct Live {
     typed: typed::Candidates,
     functions: std::collections::HashSet<String>,
-    pub line_offset: usize,
+    // Earlier Enter lines of an unfinished block. None means over budget.
+    prefix: Option<String>,
     budget: Duration,
     // None keeps unconfigured helpers offline. A configured helper reads
     // inherited PATH only for explicit Tab; unset/overridden PATH is final.
@@ -40,13 +41,58 @@ impl Default for Live {
         Self {
             typed: Default::default(),
             functions: Default::default(),
-            line_offset: 0,
+            prefix: Some(String::new()),
             budget: Duration::from_millis(5),
             path: None,
             aliases: Aliases::default(),
             suggest: false,
             color: false,
         }
+    }
+}
+
+// Use the same continuation rules for the prompt and the editor. `} else {`
+// leaves the depth unchanged; the language parser validates its placement.
+pub(crate) fn block_depth(mut depth: usize, input: &str) -> usize {
+    for part in input.lines().map(str::trim) {
+        if part == "}" {
+            depth = depth.saturating_sub(1);
+        } else if part.ends_with(" {")
+            && matches!(part.split_whitespace().next(), Some("if" | "for" | "fn"))
+        {
+            depth += 1;
+        }
+    }
+    depth
+}
+
+impl Live {
+    pub(crate) fn set_prefix(&mut self, source: &str) {
+        self.prefix = (source.len() <= MAX_BYTES).then(|| source.to_owned());
+    }
+
+    fn check_edit(&self, input: &str) -> Result<(), String> {
+        let Some(prefix) = &self.prefix else {
+            return Err(LIMIT.into());
+        };
+        if prefix.len() + input.len() > MAX_BYTES {
+            return Err(LIMIT.into());
+        }
+        // Preserve function scope and line numbers for both Enter and Ctrl+J.
+        // Close open blocks for syntax checking only; never evaluate the prefix.
+        let mut source = std::borrow::Cow::Borrowed(input);
+        if !prefix.is_empty() {
+            source = std::borrow::Cow::Owned(format!("{prefix}{input}"));
+        }
+        if source.contains('\n') && source.split_whitespace().nth(MAX_TOKENS).is_some() {
+            return Err(LIMIT.into());
+        }
+        for _ in 0..block_depth(0, &source) {
+            source.to_mut().push_str("\n}");
+        }
+        crate::language::check(&source, 0, crate::parser::check, &|name| {
+            self.functions.contains(name)
+        })
     }
 }
 
@@ -81,7 +127,7 @@ impl Hinter for Live {
         // The session snapshot predates both Ctrl+J lines and unfinished
         // blocks from previous readline calls. Even an ordinary earlier call
         // may change aliases. Never execute it or assume its effects here.
-        let pending = self.line_offset != 0 || buffer[..pos].contains('\n');
+        let pending = self.prefix.as_deref() != Some("") || buffer[..pos].contains('\n');
         let scan = self.scan(line, false, start);
         let mut text = match scan {
             Ok(Some(edit)) if pending && !line.trim().is_empty() => {
@@ -100,31 +146,10 @@ impl Hinter for Live {
             Err(Issue::Limit) => LIMIT.into(),
         };
         if buffer.len() <= MAX_BYTES && start.elapsed() < self.budget && text != LIMIT {
-            let head = line.split_whitespace().next();
-            let header =
-                matches!(head, Some("if" | "for" | "fn")) && line.trim_end().ends_with(" {");
-            // A successful preview scan is not a syntax check: e.g. a final
-            // '&' cannot be combined with a conditional list. Check every
-            // statement, leaving context-dependent closing braces to the block parser.
-            if !matches!(line.trim(), "}" | "} else {") {
-                // Check a complete header without requiring the body while editing.
-                let closed;
-                let statement = if header {
-                    closed = format!("{line}\n}}");
-                    &closed
-                } else {
-                    line
-                };
-                let offset =
-                    self.line_offset + buffer[..pos].bytes().filter(|&b| b == b'\n').count();
-                if let Err(reason) =
-                    crate::language::check(statement, offset, crate::parser::check, &|name| {
-                        self.functions.contains(name)
-                    })
-                {
-                    let safe = reason.replace(char::is_control, " ");
-                    text = format!("{safe} {text}");
-                }
+            let input = if multiline { &buffer[..pos] } else { buffer };
+            if let Err(reason) = self.check_edit(input) {
+                let safe = reason.replace(char::is_control, " ");
+                text = format!("{safe} {text}");
             }
         }
         if text.is_empty() && !self.suggest {
@@ -946,7 +971,7 @@ mod tests {
             (0, "alias jq='cat'\njq . | jq ."),
             (2, "let r = tee 'log'"),
         ] {
-            live.line_offset = offset;
+            live.set_prefix(if offset == 0 { "" } else { "if true {\ntrue\n" });
             let hint = live.hint(buffer, buffer.len(), &ctx).unwrap();
             assert!(
                 hint.display().contains("stdin=不明"),
@@ -961,7 +986,7 @@ mod tests {
                 );
             }
         }
-        live.line_offset = 0;
+        live.set_prefix("");
         let line = "let r = write log";
         let hint = live.hint(line, line.len(), &ctx).unwrap();
         assert!(hint.display().contains("表示と追記") && hint.display().contains("stdin=null"));

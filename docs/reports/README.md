@@ -14,3 +14,4 @@
 | Issue #18：対話から引数付きスクリプトへ | [検証と性能比較](automation-verification.md) |
 | Issue #19：関数化と再利用 | [検証と集計の比較](composition-verification.md) |
 | リリース前の統合 | [実装・配布の検証](release-verification.md) |
+| Issue #18・#19 の再検証 | [13項目の対応と境界条件の修正](issue-18-19.md) |
