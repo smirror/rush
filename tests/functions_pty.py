@@ -44,6 +44,34 @@ fn nested arg {
     print('PASS direct/capture/spawn: alias, typed atoms, binary stdout/stderr, nested return, try and stream')
 
 
+def short_circuit(root):
+    tool(root, 'choose', 'touch wrong')
+    tool(root, 'emit', '''printf '%s' "$1"; printf diag >&2; exit "$2"''')
+    for body, output, status in [
+        ('false || printf ok', b'ok', 0),
+        ('true && emit $arg 0', b'a && b | c', 0),
+        ('false && touch wrong', b'', 1),
+        ('true || touch wrong', b'', 0),
+        ('false | true && emit $arg 23', b'a && b | c', 23),
+        ('true | false || emit $arg 31 && touch wrong', b'a && b | c', 31),
+    ]:
+        err = b'diag' if 'emit' in body else b''
+        definition = 'fn choose arg {\n' + body + '\n}\nfn wrap arg {\nchoose arg\n}\n'
+        for name in ['choose', 'wrap']:
+            call = name + " 'a && b | c'"
+            direct = run(root, definition + call)
+            assert (direct.stdout, direct.stderr, direct.returncode) == (output, err, status), (body, direct)
+            for expr in ['let r = '+call, 'let j = spawn '+call+'\nlet r = await j']:
+                result = run(root, definition+expr+'\ncat <<< $r.stdout\ncat <<< $r.stderr\nprintf :%s $r.status')
+                assert result.returncode == 0 and result.stderr == b'', (body, result)
+                assert result.stdout == output+err+b':'+str(status).encode(), (body, result)
+            stream = run(root, definition+'for x in stream lines '+call+' {\nprintf %s $x\n}')
+            assert (stream.stdout, stream.returncode) == (output, status), (body, stream)
+            assert stream.stderr.startswith(err) and (b'stream:' in stream.stderr) == bool(status), (body, stream)
+            assert not (root/'wrong').exists(), body
+    print('PASS 6 short-circuit bodies x direct/nested x run/capture/spawn/stream: argv, bytes, status, no fallback')
+
+
 def stages(root):
     source = """fn generate arg {
     printf %s $arg
@@ -184,7 +212,7 @@ def preview(root):
 
 
 if __name__ == '__main__':
-    for case in (capture, stages, interactive, preview):
+    for case in (capture, short_circuit, stages, interactive, preview):
         with tempfile.TemporaryDirectory(prefix='rush-functions-') as home:
             case(Path(home))
         assert not Path(home).exists()

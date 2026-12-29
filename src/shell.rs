@@ -685,6 +685,10 @@ impl Shell {
 mod stream;
 
 impl Host for Shell {
+    fn single_pipeline(&self, line: &str) -> bool {
+        parser::capture(line).is_ok()
+    }
+
     fn stream(
         &mut self,
         line: &str,

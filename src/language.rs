@@ -18,6 +18,11 @@ pub trait Records {
 }
 
 pub trait Host {
+    // Only the host's command grammar can distinguish one foreground
+    // pipeline from a command list (including quoted control operators).
+    fn single_pipeline(&self, _line: &str) -> bool {
+        false
+    }
     fn stream(&mut self, _line: &str, _vars: &Variables) -> Result<Box<dyn Records>, String> {
         Err("逐次入力は未対応です".into())
     }
@@ -851,7 +856,8 @@ impl Language {
                 self.scoped(if cond { yes } else { no }, Scope::new(), host)
             }
             Statement::Stream(name, mode, cmd, body) => {
-                let mut source = self.with_pipeline(cmd, |line, vars| host.stream(line, vars))?;
+                let mut source =
+                    self.with_pipeline(host, cmd, |host, line, vars| host.stream(line, vars))?;
                 let mut status = Outcome::default();
                 let read = (|| -> Result<(), String> {
                     while !host.exiting() && self.failed.is_none() && !self.returning {
@@ -929,24 +935,25 @@ impl Language {
 
     // Preserve individual stage statuses for existing one-pipeline wrappers.
     // More general bodies run as one isolated stage instead.
-    fn with_pipeline<T>(
+    fn with_pipeline<H: Host, T>(
         &mut self,
+        host: &mut H,
         line: &str,
-        launch: impl FnOnce(&str, &Variables) -> Result<T, String>,
+        launch: impl FnOnce(&mut H, &str, &Variables) -> Result<T, String>,
     ) -> Result<T, String> {
         let (name, args) = word(line.trim_matches(SPACE));
         let Some(f) = self.vars.functions.get(name).cloned() else {
-            return launch(line, &self.vars);
+            return launch(host, line, &self.vars);
         };
         let [(_, Statement::Command(body))] = f.body.as_slice() else {
-            return launch(line, &self.vars);
+            return launch(host, line, &self.vars);
         };
-        if composed(args) {
-            return launch(line, &self.vars);
+        if composed(args) || !host.single_pipeline(body) {
+            return launch(host, line, &self.vars);
         }
         let scope = self.vars.bind(&f, arguments(args))?;
         self.vars.locals.push(scope);
-        let result = self.with_pipeline(body, launch);
+        let result = self.with_pipeline(host, body, launch);
         self.vars.locals.pop();
         result
     }
@@ -964,7 +971,7 @@ impl Language {
             "spawn" if args.is_empty() => return Err("spawn にコマンドが必要です".into()),
             "spawn" => {
                 return self
-                    .with_pipeline(args, |cmd, vars| host.capture(cmd, vars, true))
+                    .with_pipeline(host, args, |host, cmd, vars| host.capture(cmd, vars, true))
                     .map(Value::Job)
             }
             "++" => {
@@ -994,7 +1001,8 @@ impl Language {
             return self.vars.atom(expr);
         }
         let (line, suffix) = capture_parts(expr)?;
-        let id = self.with_pipeline(line, |cmd, vars| host.capture(cmd, vars, false))?;
+        let id =
+            self.with_pipeline(host, line, |host, cmd, vars| host.capture(cmd, vars, false))?;
         let out = Value::Output(Arc::new(host.wait(id, false)?));
         match suffix.strip_prefix('.') {
             Some(keys) => out.fields(keys),
