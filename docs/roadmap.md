@@ -4,6 +4,8 @@
 
 ## 現在地
 
+[Issue #19](https://github.com/smirror/rush/issues/19)：[関数化と再利用](composition.md)（関数の捕捉、バイト入力、配列展開、文字列連結、失敗伝播、逐次反復）。[検証結果](composition-verification.md)
+
 [Issue #18](https://github.com/smirror/rush/issues/18)：[対話から引数付きスクリプトへ](automation.md)（実行結果の再利用、argv、Alt+L、各段の終了理由、非実行検査、NUL 区切り、型別補完）。[検証結果](automation-verification.md)
 
 Phase 8〜10 の実装は [操作ガイド](interactive.md)、[検証と未達項目](interactive-verification.md)、[性能測定](interactive-performance.md) を参照。起動 4 ms は判定条件であり、改善率だけでは達成としない。

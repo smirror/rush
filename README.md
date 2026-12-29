@@ -30,6 +30,8 @@ if result.status == 0 {
 
 [引数付きスクリプトの例](docs/automation.md)では `rush --check report.rush` で実行せず検査し、`rush report.rush 'June sales.json'` で入力を1回だけ取得して表と反復で使う。対話では Alt+L で入力を `let r =` に切り替え、確定後に `pin-from rows r.stdout` で再実行せず固定できる。[検証結果と性能比較](docs/automation-verification.md)
 
+[関数とパイプを組み合わせる](docs/composition.md)：配列引数 `...$files`、連結 `++`、関数の結果捕捉、バイト入力 `<<<`、失敗時に止める `try`、逐次反復 `stream` の使い方。[変更前後の比較](docs/composition-verification.md)
+
 ## 日常の操作
 
 `ls -la` と入力すると、隠しファイルを含む詳細表示であることを実行前に説明する。Ctrl+U で入力を消せる。`la` を使うには次を設定する。
