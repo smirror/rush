@@ -1,16 +1,24 @@
 name: Greetings
 
-on: [pull_request_target, issues]
+on:
+  issues:
+    types: [opened]
+  pull_request:
+    types: [opened]
 
 jobs:
   greeting:
+    # Fork and Dependabot PRs get a read-only token and cannot post comments.
+    if: >-
+      github.event_name == 'issues' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     permissions:
       issues: write
       pull-requests: write
     steps:
-    - uses: actions/first-interaction@v3
-      with:
-        repo-token: ${{ secrets.GITHUB_TOKEN }}
-        issue-message: "Thanks **#** first issue, plz wait for owner comments"
-        pr-message: "Thanks **#** first pull request, plz wait for owner comments"
+      - uses: actions/first-interaction@v3
+        with:
+          issue_message: "Thanks for opening your first issue in rush!"
+          pr_message: "Thanks for submitting your first pull request to rush!"
