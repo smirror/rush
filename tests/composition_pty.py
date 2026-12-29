@@ -602,6 +602,21 @@ def failure(root):
     print('PASS try: await raw diagnostic + exit 37, 14 wrapper cases, conversion errors and REPL recovery')
 
 
+def descriptor_count(pid):
+    """Inspect only our live rush process, not an exec'ed child with CLOEXEC fds closed."""
+    import sys
+    if sys.platform != 'darwin':
+        return len(os.listdir(f'/proc/{pid}/fd'))
+    # PROC_PIDLISTFDS returns one proc_fdinfo (int32 fd, uint32 type) per fd.
+    # Allocate more than the test process's 32-fd limit and reject truncation.
+    import ctypes
+    entries=ctypes.create_string_buffer(64*8)
+    proc=ctypes.CDLL('/usr/lib/libproc.dylib',use_errno=True)
+    size=proc.proc_pidinfo(pid,1,0,entries,len(entries))
+    assert 24<=size<len(entries) and size%8==0,(size,ctypes.get_errno())
+    return size//8
+
+
 def stream(root):
     # Without early delivery the producer times out before emitting the second row.
     tool(root,'handshake',r'''printf 'first\n'
@@ -719,11 +734,29 @@ printf 'second\r\nlast' ''')
     import resource
     def failures(fd,command,until):
         command('let r = cat items')
+        command("/bin/sh -c 'echo $PPID > shell_pid'")
+        shell_pid=int((root/'shell_pid').read_text())
+        initial=descriptor_count(shell_pid)
+        tool(root,'hold_input','echo $$ > stream_pid; echo HOLDING >&2; exec sleep 10')
+        for name,line in [('byte input','./hold_input <<< $r.stdout'),
+                          ('stream','for x in stream lines ./hold_input <<< $r.stdout {\ntouch missed\n}')]:
+            counts=[]
+            for _ in range(32):
+                os.write(fd,(line+'\r').encode())
+                until(b'HOLDING\r\n')
+                os.write(fd,b'\x03')
+                until(b'%> ')
+                reaped()
+                counts.append(descriptor_count(shell_pid))
+            assert counts==[initial]*32,(name,initial,counts)
+            assert command('wc -c <<< $r.stdout').strip().split()[0]=='1048576'
+            print(f'PASS same shell {shell_pid} {name}: Ctrl+C x32; child gone; fds {initial} -> {min(counts)}..{max(counts)}; 1 MiB reused')
         tool(root,'invalid',r"echo $$ > stream_pid; printf '\377\n'; exec sleep 10")
         for _ in range(32):
             output=command('for x in stream lines ./invalid <<< $r.stdout {\ntouch missed\n}')
             assert 'UTF-8' in output,output
             reaped()
+        assert descriptor_count(shell_pid)==initial
         assert not (root/'missed').exists()
         assert command('wc -c <<< $r.stdout').strip().split()[0]=='1048576'
     limits=resource.getrlimit(resource.RLIMIT_NOFILE)
