@@ -71,7 +71,7 @@ Tab 1.2973 ms（IQR .0594）。基準との中央値差は起動 −.391917、�
 - [最初のCI](https://github.com/smirror/rush/actions/runs/52455602137) の Ubuntu で `printf` が10万桁の幅指定を拒否。`7f77df6` は `src/navigation.rs` の `#[cfg(test)]` 内だけで、同じ10万バイトを `dd` で供給した。[次のCI](https://github.com/smirror/rush/actions/runs/52455998793) では Ubuntu の PATH 補完試験が失敗。`bdad131` は `tests/daily_pty.py` のみ。printenv への別名シンボリックリンクに依存せず実行名を固定した。変更ごとに単一ファイルの差分・親 SHA・所有者・push 権限・URL・リモートの更新前 main を確認して通常 push した。`git ls-remote` と GitHub API の照合結果は順に `7f77df69fb52b4c62f028fa09178578f07dff51c`、`bdad1311328b6d4c4db561dc0e4a7b9c17c56d28`。両 Issue とも再取得で closed / completed。
 - `bdad131` で macOS 82件・Linux 81件とそれぞれ PTY 12本、debug/release の集計を再実行して合格。macOS の release 両バイナリは3546b48の配布物とバイト一致。[GitHub Actions 52456346159](https://github.com/smirror/rush/actions/runs/52456346159) も macOS・Ubuntu とも success。
 
-## 第1回監査後の最終実装（b3cddf3352b617268500d67d13036775d241c349）
+## 第1回監査後の実装（b3cddf3352b617268500d67d13036775d241c349）
 
 1. `f > existing` で実行すると内容が変わるのに、確定前は関数の説明だけだった。`pin p cat | f` も「結果を固定」と表示され実行時は全段拒否だった。`src/live.rs` で関数本体の不明な作用と、適用される転送を分離した。pin の判定はパイプ全体で保持し、後段が外部以外なら実行不可と表示する。`&&` / `||` でリセットする。
 2. `sed -e's/i/x/' data` は `iii` を読み `xii` を出力するだけなのに「直接編集」と警告した。`src/live/definitions.rs` で `-e` / `-f` の連結値・次語と長いオプションの値を分離し、警告と作用説明で同じ判定を使う。未知の引数中の文字をフラグとして扱わない。転送の警告は独立。
@@ -92,4 +92,33 @@ Tab 1.5061（IQR .0729）。対 5d39f7d で起動中央値 −.509666、IQR は 
 
 - `tools/regression.py`（macOS）: fmt、全ターゲットの check と Clippy、Rust 82件、全12 PTY 合格。`tools/linux_regression.py --without-lints --package`（同一 Linux イメージ）: check、Rust 81件、全12 PTY 合格。両方で debug / release のビルドと集計のバイト照合、追加した未確定表示と実行結果の試験も合格。9,437,194 B×2一致、初回観測 macOS 35.0 / Linux 5.1 ms、1/32 MiB のピーク macOS 4048 / 4064、Linux 41532 / 41532 KiB。試験コンテナと一時コピー残数0。
 - `target/dist/rush-b3cddf3352b6-macos-arm64.tar.gz` SHA-256 `5b40f26a934e0631a4d9c2f1a1498ed493fd6de4c582daee42e579e5db024b1f`、`rush-b3cddf3352b6-linux-aarch64.tar.gz` SHA-256 `0351f25405b0ed08afdff8c1c6f6280b49b6d2442de577f532aec77d8c8d85a4`。両方で展開先から移行・集計・関数段の検査と実行、チェックサム照合に合格。
-- 実装と記録を区別するため、最終公開の直前・直後の照合（対象範囲、push、リモート SHA、Issue、CI）はコミット自身の SHA を埋め込まずローカル `target/verification/` に保存する。同じ場所に `b3cddf3-macos.txt` と `b3cddf3-linux.txt` の回帰記録がある。
+- 実装と記録を区別するため、最終公開の直前・直後の照合（対象範囲、push、リモート SHA、Issue、CI）はコミット自身の SHA を埋め込まずローカル `target/verification/` に保存する。同じ場所に `b3cddf3-macos.txt` と `b3cddf3-linux.txt` の回帰記録がある。`bdad131..eaf3c8e` は通常 push 済み（公開先 `eaf3c8e7b2894f3c2a367e8c0fe2339b28de72b8`、両 Issue とも CLOSED / COMPLETED）。
+
+## 第2回監査後の実装（8dbefbddfe020ad8c07214fe1c0b282cb9ec479e）
+
+### 再現と修正
+
+`eaf3c8e` の隔離PTYで次の現象を再現。実在のリポジトリやデータを操作せず、試験用のプログラムとファイルを使った。
+
+1. `./jobs > existing` は「外部パス・作用不明」だけを表示し、確定時には既存ファイルを上書きした。`b748a78` で `src/live.rs` の段の転送とコマンドの作用判定を分離。作用の判定を早く終える場合も、実行可能な段の転送先と警告を残す。関数、外部パス、別名、捕捉、パイプを両OSで試験した。
+2. `pin p cat &` と `pin p` は確定前は固定すると表示、実行時は usage で終了。`src/dispatch.rs` の使用条件と `src/workspace.rs` の固定名・件数判定を実行と表示で共有。末尾の `&` はパイプ全体を拒否する。`tests/preview_pty.py` で転送5例、別名・空の実行名・不足・バックグラウンド・不正名など拒否14例と正常3例を比較。確定前後の内容と起動印を照合した。
+3. `git reset --unknown --hard`、`git reset --soft --hard` が変更破棄の警告を出した。`src/live/definitions.rs` で Git のグローバル引数だけでなく、reset のモード・未知指定・リビジョン数・`--` の位置も先に検査。`tests/preview_pty.py` の Git 32例は既知・競合・未知、別名、下流 `wc`、転送警告の独立性を比較した。入力を破棄し Git の操作は一切実行していない。
+
+### 起動を再測定
+
+Mac の Rust はこの回 1.101.0（基準の1.99.1とは異なる）。測定区間、PTY 設定、試行数と判定条件は変更していない。`b748a78` の[初回](gate-b748a78.tsv)は183回中央値4.051167 ms。[Linux試験後](gate-b748a78-postlinux.tsv)も全体3.931125だが第2セットが4.002084で未達。PATH遅延と空ヒント短絡の[併用案](gate-lazy-path.tsv)も第3セット4.232833で未達。空ヒント短絡を外し、`8dbefbd` では継承した PATH の取得だけを明示 Tab が必要とする時点に遅延。セッションで設定・解除した PATH はそちらを使う。単体試験で初回ヒント、Tab、上書き、解除を検証した。
+
+[最終測定](gate-tab-only.tsv)：起動中央値は各61回で **3.884333 / 3.729667 / 3.956291 ms**、全183回で **3.826916 ms**。4条件すべて合格。測定後の追加はテストのみで、再ビルドした release の SHA-256 と配布物内のバイナリも測定時と一致。単位 ms、中央値 / IQR / p95。
+
+|183回|起動|初字|外部|編集512|
+|---|---|---|---|---|
+|rush|3.826916 / .441688 / 4.411180|.030083 / .009770 / .040917|1.067791 / .147813 / 1.263846|.035000 / .008729 / .048329|
+|Bash|4.912000 / .516916 / 5.602009|.019042 / .008833 / .031571|1.948833 / .277854 / 2.291767|.092709 / .018083 / .110967|
+
+Tab 1.7812 ms（IQR .1426）。5d39f7dとの差：起動 −.327584、初字 +.005791、外部 −.052501、編集 −.001084、Tab −.0053 ms。起動のIQRは +.057272、p95 は4 ms超。Bash も変動しており、実装だけの効果や常時4 ms以内を示すものではない。
+
+### 最終回帰・配布
+
+- `tools/regression.py`、`tools/linux_regression.py --without-lints --package`。macOS 83件（39+4+7+16+9+8）と Linux 82件（38+4+7+16+9+8）、両OSすべての13 PTY、debug/release のビルドと旧新集計バイト照合に合格。macOS は fmt/check/Clippy、最小 Linux イメージは check のみで fmt と Clippy なし。Linux はローカル `rust:bookworm`（`sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19`、Rust 1.101.0）。コンテナと一時コピーの残数0、起動済み Docker はそのまま。大容量試験の9,437,194バイト×2一致、初回観測221.1 / 4.8 ms、1 / 32 MiB 時のピーク macOS 4144 / 4304 KiB、Linux 41572 / 41572 KiB。
+- `target/dist/rush-8dbefbddfe02-macos-arm64.tar.gz` SHA-256 `8c1f42f62dd13eeb57590fb5a84af3e0a963bdb0bbf28d3a90f8fd12fb94252e`、`rush-8dbefbddfe02-linux-aarch64.tar.gz` SHA-256 `6233fcd51ff619e7c901d690a54a95ce3a7f4b5e1669c6ee46731cf3daf853b1`。両OSで展開先の移行・集計・関数段を検査し実行した。
+- ローカル証拠は `target/verification/8dbefbd-{macos,linux,prepush,published}.txt` と `tab-only-binary.sha256`。実装後に加える記録のみのコミットと、実際の公開先 SHA の対応も同所に保存。
