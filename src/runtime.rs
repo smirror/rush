@@ -330,7 +330,7 @@ fn stage(
     input: Option<PipeReader>,
     last: bool,
     mode: Mode,
-    capture: Option<&(PipeWriter, PipeWriter)>,
+    capture: Option<&(PipeWriter, Option<PipeWriter>)>,
     prepare: &impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
     let mut p = process?;
@@ -343,7 +343,7 @@ fn stage(
     } else if mode.null_input(capture.is_some()) {
         p.stdin(Stdio::null());
     }
-    if let Some((_, err)) = capture {
+    if let Some((_, Some(err))) = capture {
         p.stderr(err.try_clone()?);
     }
     let next = if last {
@@ -371,7 +371,7 @@ pub fn launch(
     env: &Environment,
     label: &str,
     mode: Mode,
-    capture: Option<&(PipeWriter, PipeWriter)>,
+    capture: Option<&(PipeWriter, Option<PipeWriter>)>,
     prepare: impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<Job> {
     let mut children = Vec::new();
@@ -522,7 +522,7 @@ impl Capture {
             env,
             label,
             mode,
-            Some(&(stdout, stderr)),
+            Some(&(stdout, Some(stderr))),
             |_, _| Ok(None),
         )?;
         Ok(Self {

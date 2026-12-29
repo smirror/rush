@@ -25,6 +25,7 @@ pub enum Destination {
     Stdout,
     Pin,
     Capture,
+    Stream,
 }
 
 impl Timeline {
@@ -66,10 +67,11 @@ impl Timeline {
                 match output {
                     Destination::Pin => "pin",
                     Destination::Capture => "capture",
+                    Destination::Stream => "stream",
                     Destination::Stdout => "stdout",
                 }
             };
-            let mut err = if captured {
+            let mut err = if captured && output != Destination::Stream {
                 "captured stderr"
             } else {
                 "stderr"

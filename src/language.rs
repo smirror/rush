@@ -2,7 +2,16 @@
 use serde_json::Value as Json;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+pub trait Records {
+    fn next(&mut self, delimiter: u8) -> Result<Option<String>, String>;
+    fn finish(self: Box<Self>, cancel: bool) -> (u64, i32);
+}
+
 pub trait Host {
+    fn stream(&mut self, _line: &str, _vars: &Variables) -> Result<Box<dyn Records>, String> {
+        Err("逐次入力は未対応です".into())
+    }
+    fn finish_stream(&mut self, _id: u64, _code: i32) {}
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String>;
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String>;
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String>;
@@ -259,6 +268,9 @@ pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
             let (name, tail) = word(header);
             identifier(name).ok()?;
             let (keyword, expr) = word(tail);
+            if keyword == "in" && word(expr).0 == "stream" && !word(expr).1.is_empty() {
+                return Some((word(word(expr).1).1, true));
+            }
             if keyword != "in" || !expr.starts_with('(') {
                 return None;
             }
@@ -294,6 +306,7 @@ enum Statement {
     Let(String, String),
     If(String, Block, Block),
     For(String, String, Block),
+    Stream(String, u8, String, Block),
     Define(String, Arc<Function>),
     Command(String),
     Try(String),
@@ -368,7 +381,21 @@ fn parse<'a>(
                         if keyword != "in" || expr.is_empty() {
                             return Err(error());
                         }
-                        Statement::For(checked_name(name)?, expr.into(), inner)
+                        let (source, tail) = word(expr);
+                        if source == "stream" && !tail.is_empty() {
+                            let (mode, command) = word(tail);
+                            let sep = match mode {
+                                "lines" => b'\n',
+                                "paths0" => 0,
+                                _ => return Err(error()),
+                            };
+                            if command.is_empty() {
+                                return Err(error());
+                            }
+                            Statement::Stream(checked_name(name)?, sep, command.into(), inner)
+                        } else {
+                            Statement::For(checked_name(name)?, expr.into(), inner)
+                        }
                     }
                     _ if depth == 0 => {
                         let mut params = vec![];
@@ -464,6 +491,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
                         command(test, pipeline)
                     }
                 }
+                Statement::Stream(_, _, cmd, _) => pipeline(cmd, true),
                 Statement::For(_, expr, _) if expr.starts_with('(') => expression(expr, pipeline),
                 Statement::For(_, expr, _) => atom(expr),
                 Statement::Define(..) => Ok(()),
@@ -474,7 +502,9 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
                     walk(a, pipeline)?;
                     walk(b, pipeline)?;
                 }
-                Statement::For(_, _, body) => walk(body, pipeline)?,
+                Statement::For(_, _, body) | Statement::Stream(_, _, _, body) => {
+                    walk(body, pipeline)?
+                }
                 Statement::Define(_, f) => walk(&f.body, pipeline)?,
                 _ => (),
             }
@@ -599,6 +629,33 @@ impl Language {
                     status == 0
                 };
                 self.scoped(if cond { yes } else { no }, Scope::new(), host)
+            }
+            Statement::Stream(name, delimiter, cmd, body) => {
+                let mut source = self.with_pipeline(cmd, |line, vars| host.stream(line, vars))?;
+                let mut status = 0;
+                let read = (|| -> Result<(), String> {
+                    while !host.exiting() && self.failed.is_none() {
+                        let Some(item) = source.next(*delimiter)? else {
+                            break;
+                        };
+                        status = self.scoped(
+                            body,
+                            Scope::from([(name.clone(), Value::Data(item.into()))]),
+                            host,
+                        )?;
+                    }
+                    Ok(())
+                })();
+                let cancel = read.is_err() || host.exiting() || self.failed.is_some();
+                let (id, code) = source.finish(cancel);
+                host.finish_stream(id, code);
+                read?;
+                if !cancel && code != 0 {
+                    self.failed = Some(code);
+                    eprintln!("rush: stream: 送信側の終了コード {code}");
+                    return Ok(code);
+                }
+                Ok(status)
             }
             Statement::For(name, expr, body) => {
                 let value = if expr.starts_with('(') {

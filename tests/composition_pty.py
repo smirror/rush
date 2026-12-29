@@ -149,13 +149,75 @@ def failure(root):
     r=run(root,'try false || true\ntry yes | head -n 1\nfalse && touch missed\necho ok')
     assert r.stdout==b'y\nok\n' and not (root/'missed').exists(),r
     def check(fd,command,until):
-        assert 'try:' in command('try false\\n./missing'.replace('\\n','\n'))
+        assert 'try:' in command('try false\n./missing')
         assert 'next' in command('echo next')
     session(str(root),check)
     print('PASS try failure propagation, conversion errors and REPL recovery')
 
 
+def stream(root):
+    # Without early delivery the producer times out before emitting the second row.
+    tool(root,'handshake',r'''printf 'first\n'
+i=0
+while [ ! -f ack ]; do
+    sleep 0.01
+    i=$((i+1))
+    if [ $i -gt 200 ]; then exit 18; fi
+done
+printf 'second\r\nlast' ''')
+    r=run(root,"for x in stream lines handshake {\n    echo $x\n    touch ack\n}")
+    assert r.stdout==b'first\nsecond\nlast\n' and r.returncode==0,r
+    data=(b'a'*8191+'猫'.encode()+b' b\n-x\0')*2
+    (root/'items').write_bytes(data)
+    r=run(root,r'''for x in stream paths0 cat items | cat {
+    printf '%s\0' $x
+}''')
+    assert r.returncode==0 and r.stdout==data,r.stderr
+    r=run(root,"for x in stream lines sh -c 'echo first; exit 23' {\necho $x\n}\ntouch missed")
+    assert r.returncode==23 and r.stdout==b'first\n' and not (root/'missed').exists(),r
+    for data,expected in [(b'a'*1048577,b'MiB'),(b'\xff',b'UTF-8')]:
+        (root/'items').write_bytes(data)
+        r=run(root,'for x in stream lines cat items {\ntouch missed\n}')
+        assert r.returncode==2 and expected in r.stderr and not (root/'missed').exists(),r
+    # Compare the interpreter process alone across 16x input sizes.
+    import sys
+    script=root/'test.rush'
+    script.write_text('for x in stream lines cat items {\nlet copy = $x\n}\n')
+    peaks=[]
+    for mib in [1,16]:
+        with (root/'items').open('wb') as f:
+            for _ in range(mib*16):
+                f.write(b'x'*65535+b'\n')
+        p=subprocess.Popen([RUSH,script],cwd=root,env=dict(HOME=str(root),PATH='/usr/bin:/bin'))
+        _,status,usage=os.wait4(p.pid,0)
+        p.returncode=os.waitstatus_to_exitcode(status)
+        assert p.returncode==0
+        peaks.append(round(usage.ru_maxrss/(1024 if sys.platform=='darwin' else 1)))
+    print('stream peak KiB (1/16 MiB):',peaks)
+    assert peaks[1]-peaks[0]<8192,peaks
+    tool(root,'block','echo $$ > stream_pid; echo ready; exec sleep 10')
+    def reaped():
+        try:
+            os.kill(int((root/'stream_pid').read_text()),0)
+        except ProcessLookupError:
+            return
+        raise AssertionError('producer not reaped')
+    r=run(root,'for x in stream lines block {\ntry false\n}\ntouch missed')
+    assert r.returncode==1 and not (root/'missed').exists(),r
+    reaped()
+    def check(fd,command,until):
+        tool(root,'quiet','echo $$ > stream_pid; echo WAITING >&2; exec sleep 10')
+        os.write(fd,b'for x in stream lines ./quiet {\nlet copy = $x\n}\r')
+        until(b'WAITING\r\n')
+        os.write(fd,b'\x03')
+        until(b'%> ')
+        reaped()
+        assert 'alive' in command('echo alive')
+    session(str(root),check)
+    print('PASS stream handshake, limits, boundary, producer errors and cancellation')
+
+
 if __name__=='__main__':
-    for test in [dispatch,byte_input,spread,compose,failure]:
+    for test in [dispatch,byte_input,spread,compose,failure,stream]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

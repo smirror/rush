@@ -629,7 +629,19 @@ impl Shell {
     }
 }
 
+mod stream;
+
 impl Host for Shell {
+    fn stream(
+        &mut self,
+        line: &str,
+        vars: &Variables,
+    ) -> Result<Box<dyn crate::language::Records>, String> {
+        stream::open(self, line, vars)
+    }
+    fn finish_stream(&mut self, id: u64, code: i32) {
+        self.timeline.finish(id, code, None);
+    }
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
         self.execute(line, vars)
     }
