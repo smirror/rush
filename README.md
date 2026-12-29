@@ -71,7 +71,9 @@ POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `ba
 
 ## 開発
 
-[両OSの検査と配布手順](docs/distribution.md) / [起動測定と検証ノート](docs/reports/release-verification.md)。ロック済み依存を準備して `python3 -B tools/regression.py` を実行すると、Cargo 検査、ビルド、集計結果照合、全 PTY 試験を順に行う。
+[両 OS の検査と配布手順](docs/distribution.md) · [macOS の起動時間と 4 ms の判定](docs/reports/startup-measurements.md) · [実装と配布の検証結果](docs/reports/release-verification.md)
+
+ロック済み依存を準備して `python3 -B tools/regression.py` を実行すると、Cargo 検査、ビルド、集計結果照合、全 PTY 試験を順に行う。
 
 [設計方針](docs/design.md) · [検証記録と性能比較](docs/reports/README.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
 
