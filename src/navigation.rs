@@ -1,8 +1,8 @@
 //! Prompt information is collected before readline, never in the editor.
 use nix::{
     errno::Errno,
-    poll::{poll, PollFd, PollFlags},
-    sys::signal::{killpg, Signal},
+    poll::{PollFd, PollFlags, poll},
+    sys::signal::{Signal, killpg},
     unistd::Pid,
 };
 use std::{

@@ -25,9 +25,9 @@ pub(super) fn read() -> Result<Vec<u8>, String> {
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn isolated_mac_pasteboard_matches_file_and_base64() {
-    use super::{Engine, Workspace, STANDARD};
+    use super::{Engine, STANDARD, Workspace};
     use objc2_foundation::NSData;
-    let fixture="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let fixture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     let bytes = STANDARD.decode(fixture).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.png");
@@ -63,7 +63,7 @@ fn isolated_mac_pasteboard_matches_file_and_base64() {
 #[cfg(test)]
 #[test]
 fn only_explicit_clipboard_flag_reads() {
-    use super::{Engine, Workspace, STANDARD};
+    use super::{Engine, STANDARD, Workspace};
     use crate::{parser, settings};
     // Run in a child to keep the working directory of parallel tests unchanged.
     const KEY: &str = "RUSH_TEST_CLIPBOARD_FIXTURE";

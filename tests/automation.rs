@@ -147,7 +147,13 @@ fn reuse_captured_bytes_once() {
         let tool = dir.join("producer");
         fs::write(&tool, "#!/bin/sh\necho once >> count\nprintf 'a\\000\\377\\n'\nprintf 'e\\000\\376\\n' >&2\nexit 17\n").unwrap();
         fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
-        let result=run(dir,&format!("{capture}\npin-from out r.stdout\npin-from err r.stderr\ncat @file:out > out\ncat @file:err > err\nexit $r.status"),&[]);
+        let result = run(
+            dir,
+            &format!(
+                "{capture}\npin-from out r.stdout\npin-from err r.stderr\ncat @file:out > out\ncat @file:err > err\nexit $r.status"
+            ),
+            &[],
+        );
         assert_eq!(result.status.code(), Some(17), "{result:?}");
         for (file, data) in [
             ("out", b"a\0\xff\n".as_slice()),
@@ -263,7 +269,7 @@ fn pin_limits_preserve_existing_bytes() {
     for i in 0..16 {
         source += &format!("pin-from p{i} r.stdout\n");
     }
-    source+="pin-from extra r.stdout || echo full\nlet big = head -c 4194305 /dev/zero\npin-from p0 big.stdout || echo large\npin-from p0 r.status || echo wrong\ncat @file:p0 @file:p15";
+    source += "pin-from extra r.stdout || echo full\nlet big = head -c 4194305 /dev/zero\npin-from p0 big.stdout || echo large\npin-from p0 r.status || echo wrong\ncat @file:p0 @file:p15";
     let result = run(dir, &source, &[]);
     assert!(
         result.status.success()

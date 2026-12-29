@@ -157,7 +157,7 @@ impl Candidates {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustyline::{completion::Completer, history::DefaultHistory, Context};
+    use rustyline::{Context, completion::Completer, history::DefaultHistory};
 
     #[test]
     fn typed_positions_do_not_fall_back_to_file_candidates() {

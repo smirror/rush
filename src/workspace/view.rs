@@ -1,5 +1,5 @@
 //! A display-only PNG contact sheet. Keep original pins byte-for-byte intact.
-use super::{columns, png_size, Workspace, MAX_INLINE};
+use super::{MAX_INLINE, Workspace, columns, png_size};
 use png::{BitDepth, ColorType, Transformations};
 const W: usize = 240;
 const H: usize = 120;
@@ -34,7 +34,11 @@ impl Workspace {
                 let (b, bw, bh) = image(right)?;
                 let caption = format!("{left}: {aw}x{ah} | {right}: {bw}x{bh}");
                 if columns() < 36 || !super::supports_images() {
-                    println!("L: {left}  {} bytes\nPNG {aw}x{ah}\nR: {right}  {} bytes\nPNG {bw}x{bh}\n[text only]",a.len(),b.len());
+                    println!(
+                        "L: {left}  {} bytes\nPNG {aw}x{ah}\nR: {right}  {} bytes\nPNG {bw}x{bh}\n[text only]",
+                        a.len(),
+                        b.len()
+                    );
                 } else {
                     let mut pixels = vec![0u8; 2 * W * H * 4];
                     tile(a, &mut pixels, 0)?;

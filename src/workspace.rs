@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod clipboard;
 mod session;
@@ -292,7 +292,7 @@ fn png_size(data: &[u8]) -> Option<(u32, u32)> {
         match kind {
             b"IDAT" => has_data |= len > 0,
             b"IEND" => {
-                return (len == 0 && has_data && chunks.is_empty()).then_some((width, height))
+                return (len == 0 && has_data && chunks.is_empty()).then_some((width, height));
             }
             _ => (),
         }
@@ -323,7 +323,10 @@ fn draw(data: &[u8], width: u32, height: u32, pct: u32) -> bool {
         .min((cols * height / (2 * width)).max(1));
     let encoded = STANDARD.encode(data);
     if env::var("TERM_PROGRAM").as_deref() == Ok("iTerm.app") {
-        println!("\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio=1:{encoded}\x07",data.len());
+        println!(
+            "\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio=1:{encoded}\x07",
+            data.len()
+        );
         return true;
     }
     if env::var("TERM").as_deref() != Ok("xterm-kitty") {
@@ -364,13 +367,14 @@ mod tests {
         ws.pin("raw", vec![0, 255]).unwrap();
         assert!(ws.pin("raw", vec![0; MAX_BYTES + 1]).is_err());
         let truncated = STANDARD.encode(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
-        assert!(ws
-            .run(&command(
+        assert!(
+            ws.run(&command(
                 "image",
                 vec!["raw".into(), "--base64".into(), truncated]
             ))
             .unwrap()
-            .is_err());
+            .is_err()
+        );
         assert_eq!(ws.get("raw"), Some([0, 255].as_slice()));
     }
 

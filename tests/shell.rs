@@ -102,15 +102,20 @@ fn binary_pipeline_redirects_and_short_circuits() {
     assert!(!dir.path().join("bad").exists());
     let errors = String::from_utf8(read("errors")).unwrap();
     assert!(errors.contains("missing1") && errors.contains("missing2"));
-    assert!(String::from_utf8(read("combined"))
-        .unwrap()
-        .contains("missing3"));
+    assert!(
+        String::from_utf8(read("combined"))
+            .unwrap()
+            .contains("missing3")
+    );
 }
 
 #[test]
 fn expands_only_executed_branches_after_the_previous_command() {
     let dir = tempdir().unwrap();
-    let output=run(dir.path(),"true || echo $unset\nfalse && cat @file:absent\npin test printf sample && cat @file:test\n");
+    let output = run(
+        dir.path(),
+        "true || echo $unset\nfalse && cat @file:absent\npin test printf sample && cat @file:test\n",
+    );
     assert!(
         output.status.success() && output.stderr.is_empty(),
         "{output:?}"

@@ -2,7 +2,7 @@ use crate::{
     helper::DynError,
     language::{Host, Language, Output, Variables},
     live::Live,
-    navigation::{git_label, Visits},
+    navigation::{Visits, git_label},
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Capture, Job, Mode, State},
     settings::{self, Settings},
@@ -10,10 +10,10 @@ use crate::{
     workspace::Workspace,
 };
 use nix::{
-    sys::signal::{signal, SigHandler, Signal},
-    unistd::{getpgrp, tcgetpgrp, tcsetpgrp, Pid},
+    sys::signal::{SigHandler, Signal, signal},
+    unistd::{Pid, getpgrp, tcgetpgrp, tcsetpgrp},
 };
-use rustyline::{error::ReadlineError, history::DefaultHistory, Editor};
+use rustyline::{Editor, error::ReadlineError, history::DefaultHistory};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Write},
@@ -62,10 +62,10 @@ impl Terminal {
     }
 
     fn give(&self, pgid: Pid) {
-        if self.0.is_some() {
-            if let Err(e) = tcsetpgrp(io::stdin(), pgid) {
-                eprintln!("rush: tcsetpgrp: {e}");
-            }
+        if self.0.is_some()
+            && let Err(e) = tcsetpgrp(io::stdin(), pgid)
+        {
+            eprintln!("rush: tcsetpgrp: {e}");
         }
     }
 }
@@ -316,10 +316,10 @@ impl Shell {
                 source.clear();
             }
         }
-        if let Some(path) = history {
-            if let Err(e) = rl.append_history(&path) {
-                eprintln!("rush: 履歴の書き込みに失敗: {e}");
-            }
+        if let Some(path) = history
+            && let Err(e) = rl.append_history(&path)
+        {
+            eprintln!("rush: 履歴の書き込みに失敗: {e}");
         }
         Ok(())
     }
@@ -501,7 +501,7 @@ impl Shell {
                     .workspace
                     .run(c)
                     .ok_or("未対応の固定結果操作")?
-                    .map(|_| 0)
+                    .map(|_| 0);
             }
             Action::Cd(arg) => {
                 let path = arg

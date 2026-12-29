@@ -1,6 +1,6 @@
 //! An explicit, private snapshot of pin data only. No executable commands,
 //! environment, history, jobs or paths are restored from this format.
-use super::{Workspace, MAX_BYTES, MAX_PINS};
+use super::{MAX_BYTES, MAX_PINS, Workspace};
 use std::{
     fs::OpenOptions,
     io::{Read, Write},

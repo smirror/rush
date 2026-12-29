@@ -2,10 +2,10 @@
 use crate::dispatch::{self, Target};
 use crate::settings::{Aliases, Settings};
 use rustyline::{
+    Context, Helper,
     completion::Completer,
     hint::{Hint, Hinter},
     validate::Validator,
-    Context, Helper,
 };
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ mod color;
 mod definitions;
 mod toggle;
 mod typed;
-use definitions::{Stream, COMMANDS};
+use definitions::{COMMANDS, Stream};
 pub(crate) use toggle::ToggleCapture;
 const MODES: &[&str] = &["600", "644", "700", "755"];
 const PATH: &[&str] = &["./"];
@@ -235,20 +235,19 @@ impl Completer for Live {
                     .cloned(),
             );
         }
-        if let Some(path) = &self.path {
-            if first.is_none()
+        if let Some(path) = &self.path
+            && (first.is_none()
                 || choices == PATH
-                || (choices.is_empty() && !edit.prefix.starts_with('-'))
-            {
-                let path = path.get_or_init(|| std::env::var("PATH").unwrap_or_default());
-                matches.extend(crate::completion::candidates(
-                    path,
-                    edit.prefix,
-                    first.is_none(),
-                    first == Some("cd") && edit.redirect.is_none(),
-                    start,
-                ));
-            }
+                || (choices.is_empty() && !edit.prefix.starts_with('-')))
+        {
+            let path = path.get_or_init(|| std::env::var("PATH").unwrap_or_default());
+            matches.extend(crate::completion::candidates(
+                path,
+                edit.prefix,
+                first.is_none(),
+                first == Some("cd") && edit.redirect.is_none(),
+                start,
+            ));
         }
         let mut seen = std::collections::HashSet::new();
         matches.retain(|name| seen.insert(name.clone()));
@@ -1373,19 +1372,23 @@ mod tests {
             budget: Duration::ZERO,
             ..Live::default()
         };
-        assert!(expired
-            .hint("rm old", 6, &ctx)
-            .unwrap()
-            .display()
-            .contains(LIMIT));
+        assert!(
+            expired
+                .hint("rm old", 6, &ctx)
+                .unwrap()
+                .display()
+                .contains(LIMIT)
+        );
         assert!(expired.complete("ch", 2, &ctx).unwrap().1.is_empty());
         for line in ["x".repeat(MAX_BYTES + 1), "a ".repeat(MAX_TOKENS + 1)] {
             assert!(preview(&line).contains(LIMIT));
-            assert!(Live::default()
-                .complete(&line, line.len(), &ctx)
-                .unwrap()
-                .1
-                .is_empty());
+            assert!(
+                Live::default()
+                    .complete(&line, line.len(), &ctx)
+                    .unwrap()
+                    .1
+                    .is_empty()
+            );
         }
         let partial = preview(&format!("rm {} end", "猫".repeat(200)));
         assert!(partial.ends_with("…（部分表示）"));
@@ -1397,11 +1400,12 @@ mod tests {
         let live = Live::default();
         let history = DefaultHistory::new();
         let ctx = Context::new(&history);
-        assert!(live
-            .hint("rm old", 6, &ctx)
-            .unwrap()
-            .display()
-            .contains("old"));
+        assert!(
+            live.hint("rm old", 6, &ctx)
+                .unwrap()
+                .display()
+                .contains("old")
+        );
         let next = live.hint("rm new", 3, &ctx).unwrap();
         assert!(next.display().contains("new") && !next.display().contains("old"));
         assert!(live.hint("", 0, &ctx).is_none());

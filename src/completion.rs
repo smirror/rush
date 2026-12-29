@@ -335,11 +335,13 @@ mod tests {
         for name in ["/Volumes", "/Users/Share", "/Users/test", "/tmp"] {
             assert!(search.allowed(Path::new(name)), "{name}");
         }
-        assert!(!Search {
-            mounts: vec![],
-            ..search
-        }
-        .allowed(Path::new("/")));
+        assert!(
+            !Search {
+                mounts: vec![],
+                ..search
+            }
+            .allowed(Path::new("/"))
+        );
     }
 
     #[test]

@@ -4,10 +4,10 @@ pub mod darwin;
 use crate::parser::{Command, Redirect};
 use nix::{
     sys::{
-        signal::{kill, killpg, Signal},
-        wait::{waitpid, WaitPidFlag, WaitStatus},
+        signal::{Signal, kill, killpg},
+        wait::{WaitPidFlag, WaitStatus, waitpid},
     },
-    unistd::{getpgrp, Pid},
+    unistd::{Pid, getpgrp},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -276,7 +276,7 @@ extern "C" fn guard_interrupt(_: i32) {
 }
 
 pub fn guard_pipes() -> io::Result<()> {
-    use nix::sys::signal::{signal, SigHandler};
+    use nix::sys::signal::{SigHandler, signal};
     // SAFETY: a freshly exec'd single-threaded helper, with the handler above.
     unsafe {
         signal(Signal::SIGINT, SigHandler::Handler(guard_interrupt))?;
@@ -510,10 +510,11 @@ fn stage(
         p.stdout(w);
         Some(r)
     };
-    if group.is_none() && mode == Mode::Foreground {
-        if let Some(pid) = prepare(&mut p, inherited && last && capture.is_none())? {
-            return Ok((pid, next));
-        }
+    if group.is_none()
+        && mode == Mode::Foreground
+        && let Some(pid) = prepare(&mut p, inherited && last && capture.is_none())?
+    {
+        return Ok((pid, next));
     }
     // Child は下の waitpid で回収するため、ここでは待たない。
     let child = p.spawn()?;
@@ -532,7 +533,7 @@ pub fn launch(
     let (mut input, feed) = match &commands[0].bytes {
         Some(crate::parser::ByteInput::Data(data)) => {
             let (reader, writer) = io::pipe()?;
-            use nix::fcntl::{fcntl, FcntlArg, OFlag};
+            use nix::fcntl::{FcntlArg, OFlag, fcntl};
             fcntl(writer.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
             (Some(reader), Some((writer, data.clone())))
         }
@@ -654,7 +655,7 @@ pub fn launch(
         // Never wait for a reader on the launching thread. A descendant may
         // inherit stdin even after all pipeline children have exited.
         thread::spawn(move || {
-            use nix::poll::{poll, PollFd, PollFlags};
+            use nix::poll::{PollFd, PollFlags, poll};
             use std::os::fd::AsFd;
             let mut rest = &data[..];
             // The reader, not its original parent, owns the pipe lifetime.

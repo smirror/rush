@@ -3,7 +3,7 @@
 use nix::{
     libc,
     sys::{
-        signal::{kill, Signal},
+        signal::{Signal, kill},
         wait::waitpid,
     },
     unistd::Pid,
