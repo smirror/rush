@@ -175,6 +175,12 @@ impl Shell {
         !self.interactive && self.interrupted()
     }
 
+    // In a stream body the interpreter must keep the tty across records.
+    // Captures do not inherit tty stdin and can run in a cancellable group.
+    fn capture_mode(&self, background: bool) -> Mode {
+        self.mode(background || self.stream_depth != 0)
+    }
+
     fn mode(&self, background: bool) -> Mode {
         if background {
             Mode::Background
@@ -391,9 +397,13 @@ impl Shell {
     ) -> Result<i32, String> {
         if let Some(name) = pin {
             self.workspace.validate_name(&name)?;
-            let capture =
-                Capture::spawn(&plan.commands, &self.settings.env, line, self.mode(false))
-                    .map_err(|e| e.to_string())?;
+            let capture = Capture::spawn(
+                &plan.commands,
+                &self.settings.env,
+                line,
+                self.capture_mode(false),
+            )
+            .map_err(|e| e.to_string())?;
             self.timeline.track(&capture.job);
             let output = self.collect(capture, false)?;
             io::stderr()
@@ -626,20 +636,21 @@ impl Shell {
     }
 
     fn collect(&self, capture: Capture, cancel: bool) -> Result<runtime::Output, String> {
-        // 明示的な spawn は別グループなので、スクリプトの await 中に
-        // SIGINT が来た場合はそのジョブも中断・回収する。
-        if !self.interactive
+        // While the interpreter retains foreground ownership, an interrupt
+        // must also abort the private group before joining its pipe readers.
+        let retain_tty = !self.interactive || self.stream_depth != 0;
+        if retain_tty
             && !cancel
             && capture.job.pgid != getpgrp()
             && capture
                 .job
-                .wait_interruptible(|| self.script_interrupted())
+                .wait_interruptible(|| self.interrupted())
                 .is_none()
         {
             return capture.finish(true);
         }
-        let tty = self.terminal(!cancel);
-        if !cancel && capture.job.state() == State::Running {
+        let tty = self.terminal(!cancel && !retain_tty);
+        if !cancel && !retain_tty && capture.job.state() == State::Running {
             tty.give(capture.job.pgid);
         }
         let output = capture.finish(cancel)?;
@@ -675,16 +686,11 @@ impl Host for Shell {
         if plan.commands.iter().any(|c| builtin_name(&c.program)) {
             return Err("組み込みの捕捉はできません。外部コマンドはパスを明示してください".into());
         }
-        let capture = Capture::spawn(
-            &plan.commands,
-            &self.settings.env,
-            line,
-            self.mode(background),
-        )
-        .map_err(|e| e.to_string())?;
+        let mode = self.capture_mode(background);
+        let capture = Capture::spawn(&plan.commands, &self.settings.env, line, mode)
+            .map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
-        let mode = self.mode(background);
         let entry = self.timeline.begin(&plan, mode, Destination::Capture);
         self.timeline.track(&capture.job);
         self.timeline.finish(entry, 0, Some(id));
