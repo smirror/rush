@@ -58,7 +58,9 @@ if __name__ == '__main__':
         archive = sp.check_output(['git', 'archive', '79ac004', 'Cargo.toml', 'src'])
         sp.run(['tar', '-xf', '-', '-C', old], input=archive, check=True)
         shutil.copyfile('Cargo.lock', old/'Cargo.lock')
-        sp.run(['cargo', 'build', '--quiet', '--offline', '--locked', '--bin', 'rush'],
+        # The current manifest also depends directly on serde. Let Cargo
+        # adjust only the isolated historical copy's root dependency list.
+        sp.run(['cargo', 'build', '--quiet', '--offline', '--bin', 'rush'],
                cwd=old, check=True, timeout=120)
         before = measure(root/'79ac004', old/'target/debug/rush', OLD)
         after = measure(root/'current', Path('target/debug/rush').resolve(), NEW)
