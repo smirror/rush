@@ -16,9 +16,7 @@ fn main() -> Result<std::process::ExitCode, DynError> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     if first.as_deref() == Some(std::ffi::OsStr::new(runtime::STREAM_GUARD)) {
-        use std::io::Read;
-        // The parent only closes its end; never treat input as a command.
-        std::io::copy(&mut std::io::stdin().take(1), &mut std::io::sink())?;
+        runtime::guard_pipes()?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
     if first.as_deref() == Some(std::ffi::OsStr::new(runtime::STAGE)) {

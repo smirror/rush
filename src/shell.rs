@@ -445,6 +445,14 @@ impl Shell {
         };
         self.timeline.track(&job);
         if !plan.background {
+            // A byte-input stage joins the already initialized guard. It has
+            // pipe stdin, so no foreground read can race this handoff.
+            if plan.commands[0].bytes.is_some()
+                && self.mode(false) == Mode::Foreground
+                && job.state() == State::Running
+            {
+                tty.give(job.pgid);
+            }
             if let State::Done(code) = job.wait() {
                 if job.interrupted() {
                     INTERRUPTED.store(true, Ordering::Relaxed);

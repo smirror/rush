@@ -172,6 +172,16 @@ fn reap(
                 s.interrupted |= sig == Signal::SIGINT;
                 (pid, 128 + sig as i32, Some(sig as i32))
             }
+            Ok(WaitStatus::Stopped(pid, Signal::SIGSTOP)) if s.guard == Some(pid) => {
+                // The guard translated terminal SIGINT to a self-stop. It is
+                // still a live group leader: escalate before releasing the ID,
+                // including when no stage is left but a pipe is still open.
+                s.interrupted = true;
+                s.cancel_input = true;
+                s.stopped.clear();
+                let _ = killpg(pgid, Signal::SIGKILL);
+                continue;
+            }
             Ok(WaitStatus::Stopped(pid, _)) => {
                 if mode == Mode::Inline {
                     // A synchronous loop body shares the interpreter's group. It
@@ -220,6 +230,26 @@ fn reap(
 // 専用入口を経由し、子が転送を適用してから同じ PID で目的のコマンドに移る。
 pub const STAGE: &str = "--rush-internal-stage";
 pub const STREAM_GUARD: &str = "--rush-internal-stream-guard";
+
+// Do not exit on SIGINT before the parent can kill any pipe holders that
+// ignored the signal. Only the helper stops itself, never the caller's group.
+extern "C" fn guard_interrupt(_: i32) {
+    // SAFETY: getpid and kill are async-signal-safe.
+    unsafe {
+        nix::libc::kill(nix::libc::getpid(), nix::libc::SIGSTOP);
+    }
+}
+
+pub fn guard_pipes() -> io::Result<()> {
+    use nix::sys::signal::{signal, SigHandler};
+    // SAFETY: a freshly exec'd single-threaded helper, with the handler above.
+    unsafe {
+        signal(Signal::SIGINT, SigHandler::Handler(guard_interrupt))?;
+    }
+    io::stdout().write_all(b"\n")?;
+    io::copy(&mut io::stdin().take(1), &mut io::sink())?;
+    Ok(())
+}
 
 fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
     let mut p = if cmd.redirects.is_empty() {
@@ -424,14 +454,18 @@ pub fn launch(
         helper
             .arg(STREAM_GUARD)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
-        if mode == Mode::Foreground && capture.is_none() {
-            // This helper, not the first stage, is now the group leader.
-            prepare(&mut helper, false)?;
-        }
         let mut child = helper.spawn()?;
+        // Wait for the handler before granting terminal ownership or starting
+        // the first stage. A stopped helper is observed by the group reaper.
+        let ready = child.stdout.take().unwrap().read_exact(&mut [0u8]);
+        if let Err(e) = ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
         (
             Some(Pid::from_raw(child.id() as i32)),
             child.stdin.take().map(Arc::new),
