@@ -38,11 +38,17 @@ struct Progress {
     finished: Option<Instant>,
 }
 impl Progress {
-    fn state(&self) -> State {
+    fn state(&self, mode: Mode) -> State {
         if self.active.is_empty() && !self.feeding {
-            State::Done(self.status)
-        } else if !self.stopped.is_empty()
-            && self
+            return State::Done(self.status);
+        }
+        if self.stopped.is_empty() || self.cancel_input {
+            return State::Running;
+        }
+        // A stream producer or body cannot be resumed with fg. Even one
+        // stopped stage can block every other stage on a pipe indefinitely.
+        if matches!(mode, Mode::Stream | Mode::Inline)
+            || self
                 .active
                 .iter()
                 .all(|p| Some(*p) == self.guard || self.stopped.contains(p))
@@ -134,7 +140,7 @@ impl Job {
     }
 
     pub fn state(&self) -> State {
-        self.progress.0.lock().unwrap().state()
+        self.progress.0.lock().unwrap().state(self.mode)
     }
 
     // 最終段の終了コードとは独立に、いずれかの段が SIGINT で終了したかを残す。
@@ -146,9 +152,9 @@ impl Job {
         let (lock, ready) = &*self.progress;
         let state = lock.lock().unwrap();
         ready
-            .wait_while(state, |s| s.state() == State::Running)
+            .wait_while(state, |s| s.state(self.mode) == State::Running)
             .unwrap()
-            .state()
+            .state(self.mode)
     }
 
     /// シグナルハンドラから Condvar は操作できないため、中断可能な場合だけ
@@ -156,7 +162,7 @@ impl Job {
     pub fn wait_interruptible(&self, interrupted: impl Fn() -> bool) -> Option<State> {
         let (lock, ready) = &*self.progress;
         let mut progress = lock.lock().unwrap();
-        while progress.state() == State::Running {
+        while progress.state(self.mode) == State::Running {
             if interrupted() {
                 return None;
             }
@@ -164,7 +170,7 @@ impl Job {
                 .wait_timeout(progress, Duration::from_millis(20))
                 .unwrap();
         }
-        Some(progress.state())
+        Some(progress.state(self.mode))
     }
 
     pub fn signal(&self, sig: Signal) -> Result<(), String> {

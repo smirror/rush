@@ -20,7 +20,21 @@ def records(root):
         r = run(root, source)
         assert r.returncode == 2 and not r.stdout and b'1 MiB' in r.stderr
         assert run(root, f'for b in stream {kind} cat data {{\ntrue\n}}').returncode == 2
+        # A later bad record must not undo the first or wait for EOF. The
+        # producer also holds a full stdin pipe, so cancellation must stop both.
+        (root/'data').write_bytes(payload + sep + b'x'*1048577 + sep)
+        tool(root, 'hold', 'echo $$ > pid; cat data; exec sleep 10')
+        r = run(root, 'let input = cat data\n' + source.replace('cat data', './hold <<< $input.stdout'))
+        assert r.returncode == 2 and r.stdout == b'3:'+payload and b'1 MiB' in r.stderr, r
+        try:
+            os.kill(int((root/'pid').read_text()), 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError('oversized producer not reaped')
     (root/'data').write_bytes(bytes(range(256))*513)
+    r = run(root, 'for b in stream chunks true {\ntouch wrong\n}')
+    assert r.returncode == 0 and not (root/'wrong').exists()
     r = run(root, 'for b in stream chunks cat data {\ncat <<< $b\n}')
     assert r.returncode == 0 and r.stdout == (root/'data').read_bytes()
     r = run(root, 'for b in stream bytes cat data {\ntouch $b\n}')

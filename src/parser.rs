@@ -401,13 +401,6 @@ pub fn parse_with(
                     }
                     command.program = arg;
                 } else {
-                    if command.program.value == "pin"
-                        && command.args.len() < 2
-                        && !arg.literal
-                        && arg.value.starts_with("...$")
-                    {
-                        return Err(Invalid("pin の固定名とコマンド名には配列展開を使えません"));
-                    }
                     command.args.push(arg);
                 }
             }

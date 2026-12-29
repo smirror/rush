@@ -43,12 +43,23 @@ impl ToggleCapture {
         {
             return None;
         }
-        let [plan] = <[_; 1]>::try_from(parser::parse(body).ok()?).ok()?;
-        if plan.background {
-            return None;
-        }
+        let plan = parser::capture(body, &|_| false).ok()?;
         let plan = plan.resolve(false, Ok).ok()?;
+        // Don't add a capture if the preview would omit its stdin and limits.
+        // Count pipes, words and redirects just as Live::scan does.
+        let mut tokens = plan.commands.len() - 1;
         for cmd in plan.commands {
+            tokens += 1 + cmd.args.len() + 2 * usize::from(cmd.bytes.is_some());
+            for redirect in &cmd.redirects {
+                tokens += if matches!(redirect, parser::Redirect::MergeError) {
+                    1
+                } else {
+                    2
+                };
+            }
+            if line == body && tokens > super::MAX_TOKENS {
+                return None;
+            }
             let d = dispatch::resolve(&cmd.program, &self.aliases, |name| {
                 self.functions.iter().any(|n| n == name)
             });
