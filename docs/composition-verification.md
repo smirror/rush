@@ -2,17 +2,17 @@
 
 ## 集計の比較（macOS arm64）
 
-実装の比較範囲は `79ac004..7db0fdc`。コマンド全体は [計測スクリプト](../tools/bench_composition.py) の `OLD` と `NEW`、実行例は[使い方](composition.md)を参照。対話で試すファイル名を配列にする箇所を除き、パイプ本体のどの段を関数化のために書き換えたかを数えた。
+実装の比較範囲は `79ac004..b175799`。コマンド全体は [計測スクリプト](../tools/bench_composition.py) の `OLD` と `NEW`、実行例は[使い方](composition.md)を参照。対話で試すファイル名を配列にする箇所を除き、パイプ本体のどの段を関数化のために書き換えたかを数えた。
 
 | 同じ4ファイル、12行 | 変更前 | 変更後 |
 |---|---:|---:|
 | パイプ本文の書き換え | 2段 | 0段 |
 | 外部段の起動数 | 7 | 4 |
 | 一時データファイル | 3 | 0 |
-| 初回結果までの中央値、各15回 | 115.4185 ms | 57.4763 ms |
-| 四分位範囲（inclusive） | 11.2431 ms | 10.0217 ms |
+| 初回結果までの中央値、各15回 | 115.4185 ms | 52.0177 ms |
+| 四分位範囲（inclusive） | 11.2431 ms | 3.0079 ms |
 
-変更後は `python3 -B tools/bench_composition.py after`。表には監査指摘修正後の再測定を採用した（初回 5ba5484 は中央値58.5433 ms、IQR 7.0339 ms、5d1a528 は55.3052 ms、IQR 5.6787 ms、7d2fd4f は61.4764 ms、IQR 2.6123 ms、dc530c7 は54.4716 ms、IQR 5.2749 ms、b231c5f は54.2348 ms、IQR 4.3971 ms）。対話の `cat ...$files | sort` をそのまま関数の本体に置き、取得1回、`uniq`、`wc -l` 各1回。全回4起動・0ファイル。これはスクリプトの同期実行で、親とグループを共有する。対話での捕捉やバイト入力など独立したグループでは、外部コマンドとは別に、対象パイプラインごとに rush の内部プロセスが1つ加わる。ローカルでの計測用ラッパー込みの所要時間であり、シェル単体の起動時間でも一般的な高速化の保証でもない。
+変更後は `python3 -B tools/bench_composition.py after`。表には監査指摘修正後の再測定を採用した（初回 5ba5484 は中央値58.5433 ms、IQR 7.0339 ms、5d1a528 は55.3052 ms、IQR 5.6787 ms、7d2fd4f は61.4764 ms、IQR 2.6123 ms、dc530c7 は54.4716 ms、IQR 5.2749 ms、b231c5f は54.2348 ms、IQR 4.3971 ms、7db0fdc は57.4763 ms、IQR 10.0217 ms）。対話の `cat ...$files | sort` をそのまま関数の本体に置き、取得1回、`uniq`、`wc -l` 各1回。全回4起動・0ファイル。これはスクリプトの同期実行で、親とグループを共有する。対話での捕捉やバイト入力など独立したグループでは、外部コマンドとは別に、対象パイプラインごとに rush の内部プロセスが1つ加わる。ローカルでの計測用ラッパー込みの所要時間であり、シェル単体の起動時間でも一般的な高速化の保証でもない。
 
 時間とは別に、`cargo build --bins --locked --offline` 後に `python3 -B tools/check_composition.py` で旧版を一時領域に再ビルドし、現行版とバイト照合。旧版と同じ依存を解決できるローカルの Cargo.lock を両方に使う。旧版のファイルパスはプローブで読み、双方とも同じ stdin 条件で実ツールに渡した。`cat` が受けたファイル名は順に `a b`、`c`、`d`、`e`（NUL 付き計10 B）。両消費側の入力はそれぞれ24 B（`a` 8行、`b` 4行）、出力は4 B と9 B（空白6個＋`12`＋LF）。メタデータを除く全5列が空白・末尾 LF を含めて一致した。旧版ではファイル名列が4回の呼び出しに分かれていた。
 
@@ -68,10 +68,18 @@
 - `cancel` で stdin のみを継承した子孫が残り、逆にバイト入力なしの関数で stdout を継承した子孫を自然終了まで1.37秒待った事象を再現。`src/runtime.rs` で独立グループの維持用ハンドルを送信・捕捉・逐次読み取り側で共有し、どの方向が最後まで残っても中断できるようにした。`tests/composition_pty.py` の `handoff` は全入出力、stdin のみ、関数の stdout のみ、関数の stderr のみの4条件 × Ctrl+C と spawn/cancel、さらに stream の stdout 終了後に stdin だけが残るケースを検査。両 OS とも各9件で親 PID 消失後、子孫の存在を確認してから中断。プロンプト復帰、子孫・維持用 PID 消失、元の値の再利用を確認した。
 - `gzip -t report.gz` と `++` で作った `-t` を別名に渡す `verify report.gz` の両方で圧縮・ファイル変更の誤表示を再現。`src/live/definitions.rs` と `src/live.rs` は作用・出力型・下流診断でオプションの検証を共有。整合性検査、一覧表示、圧縮、展開、未知の組み合わせを区別する。Rust の比較10例、`provenance` の直接・別名・下流を含む未確定 PTY 6例を追加し、両 OS で誤表示や実行印がないことを確認した。
 
-## 回帰と片付け（実装 7db0fdc）
+## 第6回監査後の修正（8cc6699、e3de0c9、b175799）
 
-- macOS arm64：`cargo fmt --all --check`、`cargo check --locked --offline --all-targets`、`cargo clippy --locked --offline --all-targets -- -D warnings`、`cargo test --locked --offline`（37+4+7+13+9+8 = 78件、子プロセス内の再実行は加算せず）合格。ガイドの6例を debug/release で `--check` と実行（git の一覧は固定出力で代替）。
-- Linux 7.0.14-linuxkit aarch64：Docker `rust:bookworm`（sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d、rustc 1.100.1）。必要なソースとローカルのロック済み依存だけを一時領域に準備し、孤児を回収する `--init` を付けネットワークなしで Cargo テスト77件（36+4+7+13+9+8）合格。debug/release とも集計例の `--check` と実行に合格。実機 Linux ではなくコンテナ内の結果。
-- 両環境で debug/release の `cargo build --bins --locked --offline` と debug の `tests/*_pty.py` 全9本（automation, composition, daily, interactive, jobs, language, live, results, workspace）合格。逐次入力1/16 MiB 時の `wait4` 最大 RSS は macOS 3888/4096 KiB、Linux 18644/18644 KiB。起動元などの影響を含む指標で、絶対値は OS 間で比較しない。1項目とパイプで処理し、総量分のバッファは作らない。
+再開時の `0867a0f` で次の3点を再現し、`tests/composition_pty.py` の試験を拡張した。修正後は macOS と Linux の両方で合格。
+
+1. `git -C status reset --hard` と `++` で `-C` を連結した別名の両方で状態表示と誤認。`8cc6699` で `src/live/definitions.rs` の説明・警告を同じ Git グローバルオプション解析に統一。`-C` 等の値を消費し、未知のオプションは判定を保留。`git_global_options_do_not_supply_verbs` の10例と `provenance` の未実行 PTY 6例で変更破棄・状態確認・判定不能を比較。実際の Git 操作は行わず、テスト用コマンドの起動印もなし。
+2. 親終了後に SIGINT を無視する子孫が stdout を保持すると、Ctrl+C 後も自然終了まで1.359秒待った。`e3de0c9` で維持用プロセスの割り込み処理が有効になってから段を開始。SIGINT で維持用プロセスが自身を停止し、親はその停止通知を受けて、生存中のリーダーが属する独立グループを強制終了する。`handoff` に SIGINT 無視の4例（関数捕捉 stdout、stderr のみ、stdin のみ、spawn 後の await）を追加。親 PID 消失・子孫生存を先に確認し、9秒の自然終了を待たず5秒の制限内にプロンプト復帰。子孫と維持用 PID の消失、元の変数の再利用も確認した。
+3. `try: await job` が終了37のみを返し、元の診断文を失うことを再現。`b175799` で非ゼロのチェック付き待機時にジョブの標準エラーを渡す。`failure` で `DIAG_37`＋NUL＋0xff のバイト列が一度だけ届き、標準出力は混入せず、終了37を維持することを確認。関数からも同じ診断と終了コードが届き、後続の書き込みなし。成功時と通常の `await` は非表示のまま。
+
+## 回帰と片付け（実装 b175799）
+
+- macOS arm64：`cargo fmt --all --check`、`cargo check --locked --offline --all-targets`、`cargo clippy --locked --offline --all-targets -- -D warnings`、`cargo test --locked --offline`（38+4+7+13+9+8 = 79件、子プロセス内の再実行は加算せず）合格。ガイドの6例を debug/release で `--check` と実行（git の一覧は固定出力で代替）。
+- Linux 7.0.14-linuxkit aarch64：Docker `rust:bookworm`（sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d、rustc 1.100.1）。必要なソースとローカルのロック済み依存だけを一時領域に準備し、孤児を回収する `--init` を付けネットワークなしで Cargo テスト78件（37+4+7+13+9+8）合格。debug/release とも集計例の `--check` と実行に合格。実機 Linux ではなくコンテナ内の結果。
+- 両環境で debug/release の `cargo build --bins --locked --offline` と debug の `tests/*_pty.py` 全9本（automation, composition, daily, interactive, jobs, language, live, results, workspace）合格。逐次入力1/16 MiB 時の `wait4` 最大 RSS は macOS 3936/3968 KiB、Linux 18728/18728 KiB。起動元などの影響を含む指標で、絶対値は OS 間で比較しない。1項目とパイプで処理し、総量分のバッファは作らない。
 - 送信元の stderr 待機印を使った Ctrl+C 試験も継続して合格。意図的に別グループに離脱するプロセスは検証対象外。
 - 旧版の再ビルド、計測、ガイド、PTY は試験専用の一時領域を使用。Linux 用コピーの消失、コンテナ残数0、Docker Desktop の停止を確認。リポジトリの通常の Cargo ビルド出力と既存の `.pi/` は維持。実設定への反映、push、公開、Issue 更新は行っていない。
