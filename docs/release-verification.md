@@ -117,8 +117,35 @@ Mac の Rust はこの回 1.101.0（基準の1.99.1とは異なる）。測定�
 
 Tab 1.7812 ms（IQR .1426）。5d39f7dとの差：起動 −.327584、初字 +.005791、外部 −.052501、編集 −.001084、Tab −.0053 ms。起動のIQRは +.057272、p95 は4 ms超。Bash も変動しており、実装だけの効果や常時4 ms以内を示すものではない。
 
-### 最終回帰・配布
+### 第2回の回帰・配布
 
 - `tools/regression.py`、`tools/linux_regression.py --without-lints --package`。macOS 83件（39+4+7+16+9+8）と Linux 82件（38+4+7+16+9+8）、両OSすべての13 PTY、debug/release のビルドと旧新集計バイト照合に合格。macOS は fmt/check/Clippy、最小 Linux イメージは check のみで fmt と Clippy なし。Linux はローカル `rust:bookworm`（`sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19`、Rust 1.101.0）。コンテナと一時コピーの残数0、起動済み Docker はそのまま。大容量試験の9,437,194バイト×2一致、初回観測221.1 / 4.8 ms、1 / 32 MiB 時のピーク macOS 4144 / 4304 KiB、Linux 41572 / 41572 KiB。
 - `target/dist/rush-8dbefbddfe02-macos-arm64.tar.gz` SHA-256 `8c1f42f62dd13eeb57590fb5a84af3e0a963bdb0bbf28d3a90f8fd12fb94252e`、`rush-8dbefbddfe02-linux-aarch64.tar.gz` SHA-256 `6233fcd51ff619e7c901d690a54a95ce3a7f4b5e1669c6ee46731cf3daf853b1`。両OSで展開先の移行・集計・関数段を検査し実行した。
-- ローカル証拠は `target/verification/8dbefbd-{macos,linux,prepush,published}.txt` と `tab-only-binary.sha256`。実装後に加える記録のみのコミットと、実際の公開先 SHA の対応も同所に保存。
+- ローカル証拠は `target/verification/8dbefbd-{macos,linux,prepush,published}.txt` と `tab-only-binary.sha256`。記録追加後の公開先は `68b9b889c06365daae3d0fd84250b63cae43f2c9`。両 Issue は CLOSED / COMPLETED。Actions 52460448380 の両ジョブも成功。
+
+## 第3回監査後の実装（60e916443ff388161b8bcfa07f767fd2940f27e6）
+
+### 再現と検証
+
+- **関数の短絡**。68b9b88 で本体が `false || printf ok` の関数を直接実行すると `ok` / 0、捕捉・spawn・stream は「式には単一のパイプラインが必要です」/ 2。`a6c6e2c` では `src/language.rs` の展開対象を `Shell::single_pipeline` で既存の捕捉文法に合う場合に限定した。`tests/functions_pty.py` で6本体 × 直接・入れ子 × 通常・捕捉・spawn・逐次の48通りを照合。引用した演算子を含む引数、最終段による短絡、標準出力・エラー、終了0/1/23/31、短絡で飛ばすコマンドと同名外部の未起動を確認。式の直下で条件リストを許可したわけではない。
+- **組み込みの引数**。`exit invalid`、`reload extra`、`suggest invalid` が確定前には終了・置換・設定変更、実行時は usage。`60e9164` の `src/dispatch.rs` で作用の実行前に引数を解釈し、設定も `Settings::prepare` で変更内容の検査と適用を分離。入力時にファイル・PATH を調べない。`tests/preview_pty.py` で20種類の拒否を直接と別名で比較。未確定時の拒否、確定後のエラー、REPL 継続、環境値・履歴候補・固定内容の保全に加え、正しい suggest off と reload が実際に効くことを確認。試験で履歴候補が検索上限100件を外れたため、上限は変えず検査用履歴を各例で追加した。
+- **作用の不確実性**。`rm -r --unknown victim` と `rm -r --help victim` は確認方法が不明でも再帰削除を断定していた。`src/live/definitions.rs` の削除判定を任意値にし、未知なら作用と対象を断定せず、独立した再帰・強制指定の存在だけを注意表示。`find` の `-delete` も複合式では断定しない。`tests/preview_pty.py` の未知・動的18例、確認方法の競合や `--` を含む既知4例、`tests/functions_pty.py` の find 例は入力のみ。ローカルの代替プログラムも未起動、対象ファイル不変。
+
+### 回帰・配布
+
+- 両 OS とも Rust 1.101.0、Linux は第2回と同じイメージ。macOS で fmt/check/Clippy と Rust 83件、隔離 Linux で check と Rust 82件（イメージにない fmt/Clippy は省略）。両 OS とも debug/release、各版の旧新集計バイト照合、全13 PTY 合格。大容量の初回観測は macOS 213.7 ms / Linux 4.9 ms、9,437,194 バイト×2の出力が一致。1→32 MiB のピークは 4160→4176 / 41580→41580 KiB。コンテナと一時コピーは片付け、既に稼働中の Docker は維持。
+- `target/dist/rush-60e916443ff3-macos-arm64.tar.gz` SHA-256 `7dc286be5ed347d5410fdee1f2641599721d4e6cb44906ecf6dd45f00548243a`、`rush-60e916443ff3-linux-aarch64.tar.gz` SHA-256 `c15a6a43c5d120c1485c2fb7eae35b2a112c902ef06d78b62bc93807ad333266`。各OSで展開後の移行・集計・関数段を実行、両方の BUILD とチェックサムを確認。macOS は展開した実行ファイルでも3件の修正を再試験し、隔離領域の消失を確認した。記録は `target/verification/60e9164-{macos,linux,extracted}.txt`。
+
+### 起動の切り分け
+
+[配布作成後](gate-60e9164.tsv) の183回中央値4.110250 ms、[Linux試験後](gate-60e9164-postlinux.tsv) も4.053042 msで未達。`-Ccodegen-units=1` は 1,585,856→1,502,624 バイトだが、交互61回の中央値は既定4.314667 msに対し4.328542 msで不採用。既定に再ビルドし、Mac の配布物内と同じ SHA-256 `4882c895b4139c87ba3abbcd1ef368018c37012d988815bd09f9ca32f8e25720` を確認。別途、前回合格の8dbefbdと交互に61回測ると前回版4.297542、今回版4.371958 ms。対照版も4 ms超のため、今回の差分だけでなく環境差を含む。参考試験はいずれも合否判定に混ぜていない。
+
+[3回目](gate-60e9164-recovery.tsv) は3.946750 / 4.011500 / 4.073541、全体4.023083 msで未達。rush 本体のみサイズ優先 `-Copt-level=s`（既定4.021583→4.087167）、引数ありの入口と初期描画の解析を別関数に分離（4.328083→4.410917）も交互61回で改善せず不採用。試験差分を戻し既定版の SHA-256 を再照合した。別の対照試験で、同じ PTY・HOME・exec 前処理を使い `/bin/echo` にプロンプトだけを出力させると中央値3.597167 ms、同じ61組で rush 4.242916、Bash 5.758375 ms。シェルを起動しなくても測定区間の多くを使っている。`target/verification/60e9164-{units,control,opt-s,repl,fork}.txt` に参考値を保存した。
+
+[既定版復元後](gate-60e9164-restored.tsv) は3.877250 / 3.975750 / 4.034500、全体3.975750 ms。第3セットが閾値を超え、全体だけで合格にしていない。さらに両配布物を同じ一時ディレクトリに展開して交互比較したところ、8dbefbd と60e9164の起動中央値は4.197041 / 4.195417 ms、全試行動作を含む子プロセス側の非自発的コンテキスト切替の中央値はどちらも20回。`target/verification/60e9164-pagein.txt`。CPU idle の10秒間の観測値は58.67%で、他処理を止めたり測定中に試験を並行したりしていない。
+
+[ビルド・試験を5分以上休止](gate-60e9164-cooled.tsv) しても3.868000 / 4.093542 / 4.204833、全体4.058208 ms。初回描画前の言語スコープと補完情報の生成を遅延させる案は交互61回で4.015542→4.133292、同じディレクトリでも3.837708→3.902292 ms。差分を破棄し、[既定版の再ビルド](gate-60e9164-snapshot-control.tsv)（配布物の実行ファイルと同じハッシュ）で3.918917 / 4.056500 / 4.165209、全体4.030875 ms。
+
+- `target/verification/60e9164-{phases,internal}.txt`。参考計測61回で fork 直前→exec 直前1.745625、exec→端末のペーストモード有効化を観測2.110625、そこからプロンプト受信まで0.035209 ms。隔離コピーに単調時計を挿入した別計測では `main` →初回 `readline` 呼び出し直前だけなら49 µs。2回目以降の描画も記録してしまった初期試験を棄却し、各プロセスで最初の1件のみが記録されたことを確認した。区間の中央値の和を合否に使っていない。
+- `target/verification/60e9164-{paired-baseline,loader}.txt`。同じ現行コンパイラ・依存で旧ソース5d39f7dと比較すると4.367791→4.367542 ms。別途 `-Copt-level=z -Ccodegen-units=1` は1,290,288バイトまで縮むが、編集512字の中央値が0.046292→0.071708 ms、起動のペア差中央値も+0.042084 ms。`-bind_at_load` と `-fixup_chains` の併用も +0.130708 ms。両案とも不採用。
+- 前回合格3セットと上記未達6回18セットで両シェルの起動中央値の相関は0.833。Bash単独61回の中央値4.986042 msは前回の範囲内だったが、[同じ既定条件の本測定](gate-60e9164-reference.tsv) ではBash 5.383541、rush 4.052333 / 4.145917 / 4.181625、全体4.140625 msで未達。対照値で正規化せず、試行を除外しない。
