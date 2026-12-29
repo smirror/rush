@@ -168,6 +168,46 @@ fn output_budget_only_applies_to_captured_streams() {
 }
 
 #[test]
+fn return_stops_only_the_current_function_and_propagates_through_try() {
+    let program = r#"fn inner {
+    for item in (printf 'one\ntwo\n').lines() {
+        if item == 'one' {
+            printf before
+            return 37
+        }
+        printf wrong
+    }
+    printf wrong
+}
+fn outer {
+    inner
+    printf after
+    return
+    printf wrong
+}
+outer
+try: inner
+printf wrong
+"#;
+    let out = script(program);
+    assert_eq!(out.status.code(), Some(37), "{out:?}");
+    assert_eq!(out.stdout, b"beforeafterbefore");
+    let out = script("fn f {\nfor x in stream lines yes {\nreturn 38\n}\n}\nf");
+    assert_eq!(out.status.code(), Some(38), "{out:?}");
+    for bad in [
+        "printf wrong\nreturn",
+        "fn f {\nreturn 256\n}",
+        "fn f {\nreturn 1 2\n}",
+        "fn return {\ntrue\n}",
+        "true | return",
+    ] {
+        let out = script(bad);
+        assert_eq!(out.status.code(), Some(2), "{bad}: {out:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
 fn exit_inside_a_function_stops_nested_blocks_and_the_script() {
     let out = script(
         r#"

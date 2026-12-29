@@ -352,6 +352,7 @@ enum Statement {
     Define(String, Arc<Function>),
     Command(String),
     Try(String),
+    Return(u8),
 }
 
 const LIMIT: usize = 32;
@@ -373,6 +374,7 @@ fn parse<'a>(
     lines: &mut impl Iterator<Item = (usize, &'a str)>,
     depth: usize,
     allow_else: bool,
+    in_function: bool,
 ) -> Result<(Block, bool), String> {
     if depth > LIMIT {
         return Err("ブロックの入れ子が深すぎます".into());
@@ -398,9 +400,25 @@ fn parse<'a>(
         };
         let (head, rest) = word(line);
         let stmt = match head {
+            "return" => {
+                if !in_function {
+                    return Err(format!("{n} 行目: return は関数内専用です"));
+                }
+                let status = rest.trim_end_matches(SPACE);
+                Statement::Return(if status.is_empty() {
+                    0
+                } else {
+                    status
+                        .parse()
+                        .map_err(|_| format!("{n} 行目: return の終了コードは 0〜255 です"))?
+                })
+            }
             "try:" => {
                 if rest.is_empty()
-                    || matches!(word(rest).0, "let" | "if" | "fn" | "for" | "try:" | "spawn")
+                    || matches!(
+                        word(rest).0,
+                        "let" | "if" | "fn" | "for" | "try:" | "spawn" | "return"
+                    )
                 {
                     return Err(error());
                 }
@@ -422,12 +440,13 @@ fn parse<'a>(
                     .filter(|h| !h.is_empty())
                     .ok_or_else(error)?;
                 let header = trim_command(header);
-                let (inner, has_else) = parse(lines, depth + 1, head == "if")?;
+                let (inner, has_else) =
+                    parse(lines, depth + 1, head == "if", in_function || head == "fn")?;
                 let (name, args) = word(header);
                 match head {
                     "if" => {
                         let other = if has_else {
-                            parse(lines, depth + 1, false)?.0
+                            parse(lines, depth + 1, false, in_function)?.0
                         } else {
                             vec![]
                         };
@@ -458,7 +477,15 @@ fn parse<'a>(
                         // A function must be callable both as a statement and as an expression.
                         if matches!(
                             name,
-                            "let" | "if" | "else" | "for" | "fn" | "spawn" | "await" | "cancel"
+                            "let"
+                                | "if"
+                                | "else"
+                                | "for"
+                                | "fn"
+                                | "spawn"
+                                | "await"
+                                | "cancel"
+                                | "return"
                         ) {
                             return Err(format!("{n} 行目: 予約語は関数名にできません: {name}"));
                         }
@@ -558,7 +585,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
                 Statement::Stream(_, _, cmd, _) => pipeline(cmd, true),
                 Statement::For(_, expr, _) if expr.starts_with('(') => expression(expr, pipeline),
                 Statement::For(_, expr, _) => atom(expr),
-                Statement::Define(..) => Ok(()),
+                Statement::Define(..) | Statement::Return(_) => Ok(()),
             };
             result.map_err(|e| format!("{n} 行目: {e}"))?;
             match stmt {
@@ -578,7 +605,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
     if let Some(i) = source.lines().position(|s| s.contains('\0')) {
         return Err(format!("{} 行目: NUL 文字は使えません", i + offset + 1));
     }
-    let (body, _) = parse(&mut (offset..).zip(source.lines()), 0, false)?;
+    let (body, _) = parse(&mut (offset..).zip(source.lines()), 0, false, false)?;
     walk(&body, pipeline)
 }
 
@@ -593,6 +620,7 @@ pub enum Binding {
 pub struct Language {
     vars: Variables,
     failed: Option<i32>,
+    returning: bool,
 }
 
 impl Language {
@@ -623,7 +651,8 @@ impl Language {
 
     pub fn eval(&mut self, source: &str, host: &mut impl Host) -> Result<i32, String> {
         self.failed = None;
-        let (body, _) = parse(&mut source.lines().enumerate(), 0, false)?;
+        self.returning = false;
+        let (body, _) = parse(&mut source.lines().enumerate(), 0, false, false)?;
         self.execute(&body, host).map(|result| result.code)
     }
 
@@ -637,6 +666,9 @@ impl Language {
                 .statement(stmt, host)
                 .map_err(|e| format!("{n} 行目: {e}"))?;
             host.set_status(status.code);
+            if self.returning {
+                break;
+            }
             if let Some(code) = self.failed {
                 return Ok(Outcome::status(code));
             }
@@ -683,6 +715,10 @@ impl Language {
                 Ok(Outcome::default())
             }
             Statement::Command(line) | Statement::Try(line) => self.command(line, host),
+            Statement::Return(code) => {
+                self.returning = true;
+                Ok(Outcome::status(i32::from(*code)))
+            }
             Statement::If(test, yes, no) => {
                 let (left, rest) = word(test);
                 let (op, right) = word(rest);
@@ -703,7 +739,7 @@ impl Language {
                 let mut source = self.with_pipeline(cmd, |line, vars| host.stream(line, vars))?;
                 let mut status = Outcome::default();
                 let read = (|| -> Result<(), String> {
-                    while !host.exiting() && self.failed.is_none() {
+                    while !host.exiting() && self.failed.is_none() && !self.returning {
                         let Some(item) = source.next(*delimiter)? else {
                             break;
                         };
@@ -715,7 +751,8 @@ impl Language {
                     }
                     Ok(())
                 })();
-                let cancel = read.is_err() || host.exiting() || self.failed.is_some();
+                let cancel =
+                    read.is_err() || host.exiting() || self.failed.is_some() || self.returning;
                 let (id, code) = source.finish(cancel);
                 host.finish_stream(id, code);
                 read?;
@@ -741,7 +778,7 @@ impl Language {
                 for v in values {
                     status =
                         self.scoped(body, Scope::from([(name.clone(), Value::Data(v))]), host)?;
-                    if host.exiting() || self.failed.is_some() {
+                    if host.exiting() || self.failed.is_some() || self.returning {
                         break;
                     }
                 }
@@ -763,7 +800,9 @@ impl Language {
             return host.run(line, &self.vars).map(Outcome::status);
         };
         let scope = self.arguments(&f, args)?;
-        self.scoped(&f.body, scope, host)
+        let result = self.scoped(&f.body, scope, host);
+        self.returning = false;
+        result
     }
 
     fn arguments(&self, f: &Function, args: &str) -> Result<Scope, String> {

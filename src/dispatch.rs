@@ -42,7 +42,7 @@ pub fn builtin_name(name: &str) -> bool {
 }
 
 pub fn classify(name: &str, function: impl Fn(&str) -> bool) -> Target {
-    if matches!(name, "await" | "cancel" | "try:") {
+    if matches!(name, "await" | "cancel" | "try:" | "return") {
         Target::Language
     } else if function(name) {
         Target::Function
