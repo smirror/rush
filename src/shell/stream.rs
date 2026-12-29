@@ -2,7 +2,7 @@
 //! The interpreter drives the reader; backpressure is the kernel pipe's job.
 use super::{builtin, Inputs, Shell, INTERRUPTED};
 use crate::{
-    language::{Records, Variables},
+    language::{RecordMode, Records, Variables},
     parser,
     runtime::{self, Job, Mode, State},
     timeline::Destination,
@@ -51,7 +51,7 @@ pub(super) fn open(
     shell.timeline.finish(entry, 0, Some(shell.next_id));
     shell.next_id += 1;
     Ok(Box::new(Producer {
-        reader: BufReader::new(read),
+        reader: BufReader::with_capacity(64 * 1024, read),
         job,
         entry,
         _files: files,
@@ -63,7 +63,7 @@ fn interrupted() -> bool {
 }
 
 impl Records for Producer {
-    fn next(&mut self, delimiter: u8) -> Result<Option<String>, String> {
+    fn next(&mut self, mode: RecordMode) -> Result<Option<Vec<u8>>, String> {
         let mut item = Vec::new();
         loop {
             if interrupted() {
@@ -90,6 +90,17 @@ impl Records for Producer {
                 }
                 break;
             }
+            let delimiter = match mode {
+                RecordMode::Chunks => {
+                    // Return immediately on the first available block. Do not
+                    // wait for the buffer to fill or invent a record boundary.
+                    item.extend_from_slice(buf);
+                    self.reader.consume(item.len());
+                    break;
+                }
+                RecordMode::Lines | RecordMode::Bytes => b'\n',
+                RecordMode::Paths0 | RecordMode::Bytes0 => 0,
+            };
             let end = buf.iter().position(|&b| b == delimiter);
             let n = end.unwrap_or(buf.len());
             if item.len() + n > MAX_ITEM {
@@ -98,15 +109,13 @@ impl Records for Producer {
             item.extend_from_slice(&buf[..n]);
             self.reader.consume(n + usize::from(end.is_some()));
             if end.is_some() {
-                if delimiter == b'\n' && item.last() == Some(&b'\r') {
+                if matches!(mode, RecordMode::Lines) && item.last() == Some(&b'\r') {
                     item.pop();
                 }
                 break;
             }
         }
-        String::from_utf8(item)
-            .map(Some)
-            .map_err(|e| format!("stream: UTF-8 変換エラー: {e}"))
+        Ok(Some(item))
     }
 
     fn finish(mut self: Box<Self>, cancel: bool) -> (u64, i32) {

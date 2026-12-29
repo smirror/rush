@@ -3,8 +3,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum RecordMode {
+    Lines,
+    Paths0,
+    Bytes,
+    Bytes0,
+    Chunks,
+}
+
 pub trait Records {
-    fn next(&mut self, delimiter: u8) -> Result<Option<String>, String>;
+    fn next(&mut self, mode: RecordMode) -> Result<Option<Vec<u8>>, String>;
     fn finish(self: Box<Self>, cancel: bool) -> (u64, i32);
 }
 
@@ -386,7 +395,7 @@ enum Statement {
     Let(String, String),
     If(String, Block, Block),
     For(String, String, Block),
-    Stream(String, u8, String, Block),
+    Stream(String, RecordMode, String, Block),
     Define(String, Arc<Function>),
     Command(String),
     Try(String),
@@ -499,8 +508,11 @@ fn parse<'a>(
                         if source == "stream" && !tail.is_empty() {
                             let (mode, command) = word(tail);
                             let sep = match mode {
-                                "lines" => b'\n',
-                                "paths0" => 0,
+                                "lines" => RecordMode::Lines,
+                                "paths0" => RecordMode::Paths0,
+                                "bytes" => RecordMode::Bytes,
+                                "bytes0" => RecordMode::Bytes0,
+                                "chunks" => RecordMode::Chunks,
                                 _ => return Err(error()),
                             };
                             if command.is_empty() {
@@ -820,19 +832,23 @@ impl Language {
                 };
                 self.scoped(if cond { yes } else { no }, Scope::new(), host)
             }
-            Statement::Stream(name, delimiter, cmd, body) => {
+            Statement::Stream(name, mode, cmd, body) => {
                 let mut source = self.with_pipeline(cmd, |line, vars| host.stream(line, vars))?;
                 let mut status = Outcome::default();
                 let read = (|| -> Result<(), String> {
                     while !host.exiting() && self.failed.is_none() && !self.returning {
-                        let Some(item) = source.next(*delimiter)? else {
+                        let Some(item) = source.next(*mode)? else {
                             break;
                         };
-                        status = self.scoped(
-                            body,
-                            Scope::from([(name.clone(), Value::Data(item.into()))]),
-                            host,
-                        )?;
+                        let value = match mode {
+                            RecordMode::Lines | RecordMode::Paths0 => Value::Data(
+                                String::from_utf8(item)
+                                    .map_err(|e| format!("stream: UTF-8 変換エラー: {e}"))?
+                                    .into(),
+                            ),
+                            _ => Value::Bytes(item),
+                        };
+                        status = self.scoped(body, Scope::from([(name.clone(), value)]), host)?;
                     }
                     Ok(())
                 })();

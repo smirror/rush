@@ -614,7 +614,13 @@ impl Live {
             };
             let mut words = line.split_whitespace();
             let limits = if words.next() == Some("for") && words.nth(2) == Some("stream") {
-                format!(" [逐次: stdin={input}, 1項目1 MiB]")
+                match words.next() {
+                    Some("chunks") => format!(" [逐次: stdin={input}, バイト列 最大64 KiB/回]"),
+                    Some("bytes" | "bytes0") => {
+                        format!(" [逐次: stdin={input}, バイト列 1項目1 MiB]")
+                    }
+                    _ => format!(" [逐次: stdin={input}, 1項目1 MiB]"),
+                }
             } else {
                 format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]")
             };
