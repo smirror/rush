@@ -10,7 +10,11 @@ def settings(home):
     root = Path(home)
     tools = root / 'my tools'
     tools.mkdir()
-    (tools / 'rushenv').symlink_to('/usr/bin/printenv')
+    # A multicall printenv can dispatch on argv[0]; a renamed symlink is
+    # not a portable way to test PATH completion and exported variables.
+    probe = tools / 'rushenv'
+    probe.write_text('#!/bin/sh\nexec /usr/bin/printenv "$@"\n')
+    probe.chmod(0o700)
     (root / '.rushrc').write_text(
         "# invalid directives must not run or prevent later settings\n"
         "touch bad\nalias broken='echo fail > bad'\n"
@@ -21,7 +25,8 @@ def settings(home):
 
     def check(fd, command, until):
         assert '.hidden' in command('la . | grep hidden')
-        assert 'two words' in command('rushen\t RUSH_TEST')
+        completed = command('rushen\t RUSH_TEST')
+        assert 'two words' in completed, completed
         assert 'two words' in command('echo $env.RUSH_TEST')
         command("export RUSH_TEST 'new data'")
         command('let result = rushenv RUSH_TEST | cat')
