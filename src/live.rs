@@ -265,6 +265,8 @@ struct Edit<'a> {
 #[derive(Default)]
 struct Stage {
     words: Vec<String>,
+    quoted: [bool; 3],
+    connected: bool,
     // An unquoted expansion may supply options, operands or both. Never
     // infer actions or transfer types from the unexpanded token spelling.
     dynamic: Option<usize>,
@@ -348,6 +350,45 @@ impl Live {
         if self.functions.contains(&edit.stage.words[0]) {
             edit.summary.push_str("別名の参照先は関数・実行不可");
             return Stream::Unknown;
+        }
+        let stage = &edit.stage;
+        let program = &stage.words[0];
+        if program.contains('/') && crate::shell::builtin_name(stage.executable()) {
+            edit.summary
+                .push_str(&format!("外部パス {program:?}: 作用不明"));
+            return Stream::Unknown;
+        }
+        if crate::shell::builtin_name(program) {
+            let reason = if edit.capture || pin {
+                Some("組み込みは捕捉不可")
+            } else if upstream.is_some() || stage.connected || !stage.redirects.is_empty() {
+                Some("組み込みは単独で指定してください")
+            } else if program == "session"
+                && (alias.is_some()
+                    || stage.quoted[0]
+                    || stage.quoted[1]
+                    || stage.dynamic.is_some()
+                    || !matches!(&stage.words[1..],[verb,_] if matches!(verb.as_str(),"save"|"restore")))
+            {
+                Some("session save/restore は直接指定が必要")
+            } else if program == "image"
+                && stage.words.iter().any(|s| s == "--clipboard")
+                && (alias.is_some()
+                    || stage.quoted[0]
+                    || stage.quoted[2]
+                    || stage.words.len() != 3
+                    || stage.words[2] != "--clipboard")
+            {
+                Some("image --clipboard は直接指定が必要")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                edit.summary
+                    .push_str(&format!("{program}: 実行不可（{reason}）"));
+                edit.indirect_input = true;
+                return Stream::Unknown;
+            }
         }
         for warning in edit.stage.warnings() {
             edit.summary.push_str(warning);
@@ -454,6 +495,7 @@ impl Live {
                             return Err(Issue::Syntax(at, "& は末尾に指定してください"));
                         }
                         if !tab {
+                            edit.stage.connected = matches!(op, "|" | "&");
                             let output = self.describe(&mut edit, upstream);
                             if matches!(op, "&&" | "||")
                                 && (matches!(
@@ -496,6 +538,9 @@ impl Live {
                         return Err(Issue::Syntax(at, "コマンド名が空です"));
                     }
                     let raw = &rest[..rest.len() - tail.len()];
+                    if let Some(quoted) = edit.stage.quoted.get_mut(edit.stage.words.len()) {
+                        *quoted = raw != value;
+                    }
                     if value == raw
                         && (value.starts_with(['$', '@'])
                             || value.starts_with("...$")
@@ -523,6 +568,7 @@ impl Live {
                     || !edit.stage.redirects.is_empty()
                     || self.functions.contains(edit.stage.executable())
                     || self.aliases.contains_key(name)
+                    || crate::shell::builtin_name(edit.stage.executable())
                     || COMMANDS.contains(&edit.stage.executable())
                 {
                     self.describe(&mut edit, upstream);

@@ -242,6 +242,57 @@ def pending_preview(root):
     print('PASS Ctrl+J pending function/alias: no stale effect, stdin or downstream type, no launches')
 
 
+def builtins(root):
+    for name in ('session','exit','cd','image'):
+        tool(root,name,'echo launched >> marker')
+    def check(fd,command,until):
+        command('alias save session save')
+        command('alias quit exit')
+        command('alias ext ./session')
+        for source,expected,bad in [
+            ('session save backup','全固定結果をファイルに保存','実行不可'),
+            ("session restore 'backup'",'固定結果の復元','実行不可'),
+            ("session 'save' backup",'直接指定が必要','ファイルに保存'),
+            ('session save $path','直接指定が必要','ファイルに保存'),
+            ('save backup','直接指定が必要','ファイルに保存'),
+            ('let r = session save backup','組み込みは捕捉不可','ファイルに保存'),
+            ('session save backup | cat','組み込みは単独','ファイルに保存'),
+            ('exit','シェルを終了','実行不可'),
+            ('quit','シェルを終了','実行不可'),
+            ('let r = exit','組み込みは捕捉不可','シェルを終了'),
+            ('let r = spawn quit','組み込みは捕捉不可','シェルを終了'),
+            ('pin p exit','組み込みは捕捉不可','シェルを終了'),
+            ('echo hello | exit','組み込みは単独','シェルを終了'),
+            ('exit > backup','組み込みは単独','シェルを終了'),
+            ('let r = ./exit','外部パス','シェルを終了'),
+            ('./session save backup','外部パス','ファイルに保存'),
+            ('ext save backup','外部パス','ファイルに保存'),
+            ('for row in stream lines cd dir {','組み込みは捕捉不可','ディレクトリ変更'),
+        ]:
+            os.write(fd,b'\x1b[200~'+source.encode()+b'\x1b[201~')
+            shown=until(expected.encode())
+            os.write(fd,b'\x03')
+            shown+=until(b'\x1b[?2004l')
+            until(b'%> ')
+            assert bad.encode() not in shown,(source,shown[-150:])
+        assert 'alive' in command('echo alive')
+    session(str(root),check)
+    assert not (root/'marker').exists() and not (root/'backup').exists()
+    print('PASS 18 builtin eligibility previews: direct, alias, capture, pipe and path')
+
+
+def trailing(root):
+    tool(root,'record',r'''printf '%s\0' "$@"; exit 37''')
+    for raw,expected in [('end\\ ',b'end '),('tab\\\t',b'tab\t'),('\\ ',b' '),('end\\  ',b'end '),('end\\\\ ',b'end\\'),("'a b '",b'a b ')]:
+        line='record fixed '+raw
+        for prefix in ['', 'try: ', '  try:   ']:
+            r=run(root,prefix+line+'\n')
+            assert r.returncode==37 and r.stdout==b'fixed\0'+expected+b'\0',(line,prefix,r)
+        r=run(root,'let r = '+line+'\ncat <<< $r.stdout')
+        assert r.stdout==b'fixed\0'+expected+b'\0',(raw,r)
+    print('PASS trailing separators: direct, try:, indented try: and captured byte identity')
+
+
 def byte_input(root):
     data=bytes(range(256))*4096+b'\n'
     (root/'data').write_bytes(data)
@@ -349,9 +400,14 @@ else:
         checks.append(('await','ignore_int'))
         # EOF on stream stdout must not release the group if stdin is blocked.
         checks.append(('stream','./handoff input <<< $r.stdout'))
+        tool(root,'produce','echo $$ > producer_pid; echo line; exec sleep 12')
+        for source in ['let nested = ./handoff output ignore','let nested = ignore_int','pin rows ./handoff output ignore','let task = spawn ignore_int\nlet nested = await task']:
+            checks.append(('body',source))
         for action,source in checks:
             if action in ('cancel','await'):
                 command('let job = spawn '+source)
+            elif action=='body':
+                os.write(fd,('for x in stream lines ./produce {\n'+source+'\n}\r').encode())
             elif action=='stream':
                 os.write(fd,('for x in stream lines '+source+' {\nlet y = $x\n}\r').encode())
             else:
@@ -373,9 +429,11 @@ else:
                 until(b'%> ')
             gone(descendant)
             gone(group)
+            if action=='body':
+                gone(int((root/'producer_pid').read_text()))
             assert command('wc -c <<< $r.stdout').strip().split()[0]==str(len(data))
     session(str(root),check)
-    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await')
+    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await + 4 stream bodies')
 
 
 def spread(root):
@@ -582,6 +640,6 @@ exec /bin/cat "$@"''')
 
 
 if __name__=='__main__':
-    for test in [dispatch,collisions,provenance,alias_values,pending_preview,byte_input,handoff,spread,compose,failure,stream,workflow]:
+    for test in [dispatch,collisions,provenance,alias_values,pending_preview,builtins,trailing,byte_input,handoff,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))
