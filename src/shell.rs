@@ -176,9 +176,10 @@ impl Shell {
     }
 
     // In a stream body the interpreter must keep the tty across records.
-    // Captures do not inherit tty stdin and can run in a cancellable group.
-    fn capture_mode(&self, background: bool) -> Mode {
-        self.mode(background || self.stream_depth != 0)
+    // Captures and byte-fed pipelines never require tty stdin, so they can
+    // run in a private cancellable group even when executed synchronously.
+    fn pipeline_mode(&self, background: bool, managed_pipes: bool) -> Mode {
+        self.mode(background || (managed_pipes && self.stream_depth != 0))
     }
 
     fn mode(&self, background: bool) -> Mode {
@@ -369,7 +370,10 @@ impl Shell {
             } else {
                 Destination::Stdout
             };
-            let mode = self.mode(plan.background);
+            let mode = self.pipeline_mode(
+                plan.background,
+                pin.is_some() || plan.commands[0].bytes.is_some(),
+            );
             let entry = record.then(|| self.timeline.begin(&plan, mode, output));
             let job = self.next_id;
             self.status = match self.pipeline(line, plan, inputs, pin, vars) {
@@ -401,7 +405,7 @@ impl Shell {
                 &plan.commands,
                 &self.settings.env,
                 line,
-                self.capture_mode(false),
+                self.pipeline_mode(false, true),
             )
             .map_err(|e| e.to_string())?;
             self.timeline.track(&capture.job);
@@ -424,12 +428,13 @@ impl Shell {
             }
             return self.builtin(&plan.commands[0], vars);
         }
-        let tty = self.terminal(!plan.background);
+        let mode = self.pipeline_mode(plan.background, plan.commands[0].bytes.is_some());
+        let tty = self.terminal(mode == Mode::Foreground);
         let job = match runtime::launch(
             &plan.commands,
             &self.settings.env,
             line,
-            self.mode(plan.background),
+            mode,
             None,
             |cmd, _inherit| {
                 #[cfg(target_os = "macos")]
@@ -458,10 +463,21 @@ impl Shell {
             // A byte-input stage joins the already initialized guard. It has
             // pipe stdin, so no foreground read can race this handoff.
             if plan.commands[0].bytes.is_some()
-                && self.mode(false) == Mode::Foreground
+                && mode == Mode::Foreground
                 && job.state() == State::Running
             {
                 tty.give(job.pgid);
+            }
+            // A guarded pipe in a loop has independent ownership, but the
+            // interpreter receives terminal signals. Never block on a feeder
+            // after its original stage handed stdin off to another process.
+            if mode == Mode::Background
+                && !matches!(
+                    job.wait_interruptible(|| self.interrupted()),
+                    Some(State::Done(_))
+                )
+            {
+                job.signal(Signal::SIGKILL)?;
             }
             if let State::Done(code) = job.wait() {
                 if job.interrupted() {
@@ -686,7 +702,7 @@ impl Host for Shell {
         if plan.commands.iter().any(|c| builtin_name(&c.program)) {
             return Err("組み込みの捕捉はできません。外部コマンドはパスを明示してください".into());
         }
-        let mode = self.capture_mode(background);
+        let mode = self.pipeline_mode(background, true);
         let capture = Capture::spawn(&plan.commands, &self.settings.env, line, mode)
             .map_err(|e| e.to_string())?;
         let id = self.next_id;
