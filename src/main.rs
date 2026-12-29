@@ -1,4 +1,5 @@
 mod completion;
+mod dispatch;
 mod helper;
 mod language;
 mod live;

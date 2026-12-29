@@ -96,33 +96,7 @@ pub struct Shell {
     exit: Option<i32>,
 }
 
-pub(crate) fn builtin_name(name: &str) -> bool {
-    settings::directive(name)
-        || matches!(
-            name,
-            "exit"
-                | "cd"
-                | "timeline"
-                | "flow"
-                | "reload"
-                | "dirs"
-                | "jump"
-                | "jobs"
-                | "fg"
-                | "bg"
-                | "wait"
-                | "image"
-                | "compare"
-                | "unpin"
-                | "recall"
-                | "view"
-                | "session"
-                | "table"
-                | "pins"
-                | "pin"
-                | "pin-from"
-        )
-}
+use crate::dispatch::{self, builtin_name};
 
 impl Shell {
     pub fn new(history: Option<PathBuf>) -> Self {
@@ -350,9 +324,10 @@ impl Shell {
                 }
                 let name = first.args.remove(0);
                 first.program = first.args.remove(0);
-                vars.reject_function(&first.program)?;
-                settings::expand(&self.settings.aliases, first);
-                vars.reject_function(&first.program)?;
+                dispatch::resolve(&first.program, &self.settings.aliases, |n| {
+                    vars.has_function(n)
+                })
+                .apply(first)?;
                 if plan.commands.iter().any(|cmd| builtin_name(&cmd.program)) {
                     return Err("pin は全段が外部コマンドのパイプライン専用です".into());
                 }
@@ -631,9 +606,10 @@ impl Shell {
                 };
                 cmd.bytes = Some(ByteInput::Data(bytes.into()));
             }
-            vars.reject_function(&cmd.program)?;
-            settings::expand(&self.settings.aliases, cmd);
-            vars.reject_function(&cmd.program)?;
+            dispatch::resolve(&cmd.program, &self.settings.aliases, |n| {
+                vars.has_function(n)
+            })
+            .apply(cmd)?;
             settings::validate_alias(cmd)?;
         }
         Ok((resolved, inputs))

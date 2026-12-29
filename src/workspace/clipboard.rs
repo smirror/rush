@@ -143,7 +143,9 @@ fn only_explicit_clipboard_flag_reads() {
             .unwrap()
             .commands
             .remove(0);
-        settings::expand(&aliases, &mut cmd);
+        crate::dispatch::resolve(&cmd.program, &aliases, |_| false)
+            .apply(&mut cmd)
+            .unwrap();
         assert_eq!(cmd.args, ["test", "--clipboard"], "{line}");
         ws.dispatch(&cmd, read).unwrap().unwrap();
         assert_eq!(

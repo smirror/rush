@@ -1,5 +1,5 @@
 //! Alt-L changes the editor buffer only. Never expand words or inspect paths.
-use crate::{language, parser, settings, shell::builtin_name};
+use crate::{dispatch, language, parser, settings};
 use rustyline::{Cmd, ConditionalEventHandler, Event, EventContext, Movement};
 
 pub(crate) struct ToggleCapture {
@@ -48,9 +48,14 @@ impl ToggleCapture {
             return None;
         }
         let plan = plan.resolve(false, Ok).ok()?;
-        for mut cmd in plan.commands {
-            settings::expand(&self.aliases, &mut cmd);
-            if builtin_name(&cmd.program) || cmd.program.starts_with(['@', '$']) {
+        for cmd in plan.commands {
+            let d = dispatch::resolve(&cmd.program, &self.aliases, |name| {
+                self.functions.iter().any(|n| n == name)
+            });
+            if d.target != dispatch::Target::External
+                || cmd.program.starts_with(['@', '$'])
+                || d.replacement.is_some_and(|w| w[0].starts_with(['@', '$']))
+            {
                 return None;
             }
         }

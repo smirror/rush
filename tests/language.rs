@@ -191,6 +191,10 @@ struct Recorder(Vec<String>);
 
 impl Host for Recorder {
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+        assert!(
+            !vars.has_function(line.split_ascii_whitespace().next().unwrap()),
+            "direct function dispatched as external: {line}"
+        );
         let value = match line.strip_prefix("show $") {
             Some(name) => vars.expand(name)?,
             None => line.to_owned(),

@@ -85,12 +85,72 @@ pub(super) enum Stream {
     Unknown,
 }
 
+// Rules for commands whose long flags are equivalent to a single short
+// flag. Never use an option from another command merely because it has
+// the same spelling (e.g. grep -r vs rg -r).
+struct Options {
+    short: &'static str,
+    long: &'static [(&'static str, char)],
+    exclusive: &'static [&'static str],
+}
+
+fn rules(name: &str) -> Option<Options> {
+    let search = &[("--ignore-case", 'i'), ("--line-number", 'n')];
+    Some(match name {
+        "grep" => Options {
+            short: "ivncEwFxrR",
+            long: search,
+            exclusive: &["EF"],
+        },
+        "rg" => Options {
+            short: "ivncwFx",
+            long: search,
+            exclusive: &[],
+        },
+        "uniq" => Options {
+            short: "cdiu",
+            long: &[("--count", 'c'), ("--repeated", 'd'), ("--unique", 'u')],
+            exclusive: &["du"],
+        },
+        "sort" => Options {
+            short: "rfnou",
+            long: &[
+                ("--reverse", 'r'),
+                ("--numeric-sort", 'n'),
+                ("--output", 'o'),
+            ],
+            exclusive: &[],
+        },
+        "wc" => Options {
+            short: "l",
+            long: &[("--lines", 'l')],
+            exclusive: &[],
+        },
+        "mv" => Options {
+            short: "ifv",
+            long: &[],
+            exclusive: &["if"],
+        },
+        "cp" => Options {
+            short: "ariRfpv",
+            long: &[("--recursive", 'R')],
+            exclusive: &["if"],
+        },
+        _ => return None,
+    })
+}
+
 impl Stage {
     pub(super) fn flag(&self, c: char) -> bool {
-        self.operands()
-            .0
-            .iter()
-            .any(|f| !f.starts_with("--") && f.contains(c))
+        let rule = rules(self.executable());
+        self.operands().0.iter().any(|f| {
+            if f.starts_with("--") {
+                rule.as_ref()
+                    .is_some_and(|r| r.long.contains(&(f.as_str(), c)))
+            } else {
+                f.contains(c)
+            }
+        })
     }
     // rm の -i/-f は集合ではなく、別名の先頭引数を含め左から順に上書きする。
     pub(super) fn removal(&self) -> &'static str {
@@ -241,21 +301,24 @@ impl Stage {
     // A fallback description is only valid for options we understand.
     // Use the same gate for action, output and downstream diagnostics.
     pub(super) fn understood_options(&self) -> bool {
+        if let Some(r) = rules(self.executable()) {
+            return !self.late_option()
+                && self.operands().0.iter().all(|s| {
+                    s == "--"
+                        || r.long.iter().any(|(long, _)| s == long)
+                        || (!s.starts_with("--") && s[1..].chars().all(|c| r.short.contains(c)))
+                })
+                && r.exclusive
+                    .iter()
+                    .all(|group| group.chars().filter(|c| self.flag(*c)).count() <= 1);
+        }
         match self.executable() {
             "gzip" | "gunzip" => self.gzip_opts() || self.gzip_inspect().is_some(),
             "jq" => self.jq_opts(),
-            "sort" => self.opts("rfnou", &["--reverse", "--numeric-sort", "--output"]),
-            "uniq" => self.opts("cdiu", &["--count", "--repeated", "--unique"]),
-            "wc" => self.opts("l", &["--lines"]),
-            "grep" => self.opts("ivncEwFxrR", &["--ignore-case", "--line-number"]),
-            // rg -r consumes a replacement; -R and -E are not grep flags either.
-            "rg" => self.opts("ivncwFx", &["--ignore-case", "--line-number"]),
             "ls" => self.opts("alARh1dtSFr", &["--all"]),
             "cat" => self.opts("nbsvET", &["--number"]),
             "chmod" => self.opts("Rfv", &["--recursive"]),
             "mkdir" => self.opts("p", &["--parents"]),
-            "cp" => self.opts("ariRfpv", &["--recursive"]),
-            "mv" => self.opts("ifv", &[]),
             "head" => self.opts("", &[]),
             "tail" => self.opts("fF", &["--follow", "--follow=name", "--follow=descriptor"]),
             "sed" => self.opts("inEr", &["--in-place"]),
@@ -331,10 +394,9 @@ impl Stage {
     // consumes an option argument, not a normal input path. Do not infer
     // a pipeline type (in either direction) from a file-writing invocation.
     fn file_result(&self) -> bool {
-        let (flags, args) = self.operands();
         match self.executable() {
-            "sort" => self.flag('o') || flags.iter().any(|s| s == "--output"),
-            "uniq" => args.len() >= 2,
+            "sort" => self.flag('o'),
+            "uniq" => self.operands().1.len() >= 2,
             _ => false,
         }
     }

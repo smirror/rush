@@ -1,4 +1,5 @@
 //! 説明にファイル I/O は使わない。ローカルの名前探索は明示的な Tab に限る。
+use crate::dispatch::{self, Target};
 use crate::settings::{Aliases, Settings};
 use rustyline::{
     completion::Completer,
@@ -190,7 +191,13 @@ impl Completer for Live {
         let Ok(Some(mut edit)) = self.scan(current, true, start) else {
             return Ok((pos, vec![]));
         };
-        edit.stage.expand(&self.aliases);
+        if let Some(name) = edit.stage.words.first() {
+            let decision = self.decision(name);
+            if matches!(decision.target, Target::Language | Target::Function) {
+                return Ok((pos, vec![]));
+            }
+            edit.stage.expand(&decision);
+        }
         if let Some((at, mut names)) = self.typed.argument(&edit, pos) {
             // In (command).field, ')' is a language delimiter before shell
             // expansion. Only offer argument fields that cannot close it.
@@ -309,6 +316,10 @@ impl Live {
         self.aliases.clone_from(&settings.aliases);
         self.suggest = settings.suggest;
     }
+    fn decision(&self, name: &str) -> dispatch::Decision<'_> {
+        dispatch::resolve(name, &self.aliases, |n| self.functions.contains(n))
+    }
+
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
         let name = &edit.stage.words[0];
         if edit.pending_bindings {
@@ -317,11 +328,8 @@ impl Live {
             edit.indirect_input = true;
             return Stream::Unknown;
         }
-        if matches!(name.as_str(), "await" | "cancel" | "try:") {
-            edit.summary.push_str("この位置で言語操作は実行不可");
-            return Stream::Unknown;
-        }
-        if self.functions.contains(name) {
+        let mut decision = self.decision(name);
+        if decision.target == Target::Function && decision.replacement.is_none() {
             edit.indirect_input |= upstream.is_none();
             edit.summary
                 .push_str(&format!("関数 {name:?}（外部へ代行なし・作用不明）"));
@@ -330,7 +338,7 @@ impl Live {
         if name.contains('/') && self.functions.contains(edit.stage.executable()) {
             edit.summary.push_str(&format!("外部パス {name:?}: "));
         }
-        let alias = edit.stage.expand(&self.aliases);
+        let alias = edit.stage.expand(&decision);
         // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
         // single additional expansion for the inner executable, not its args.
         let pin = !edit.capture
@@ -343,34 +351,36 @@ impl Live {
                 return Stream::Unknown;
             }
             edit.stage.words.drain(..2);
-            if matches!(edit.stage.words[0].as_str(), "await" | "cancel" | "try:") {
+            decision = self.decision(&edit.stage.words[0]);
+            if decision.target == Target::Language {
                 edit.summary.push_str("pin: 言語操作は実行不可");
                 return Stream::Unknown;
             }
-            if self.functions.contains(&edit.stage.words[0]) {
+            if decision.target == Target::Function {
                 edit.summary.push_str("pin: 関数非対応");
                 return Stream::Unknown;
             }
-            edit.stage.expand(&self.aliases)
+            edit.stage.dynamic = edit.stage.dynamic.map(|i| i - 2);
+            edit.stage.expand(&decision)
         } else {
             None
         };
-        if self.functions.contains(&edit.stage.words[0]) {
+        if decision.target == Target::Function {
             edit.summary.push_str("別名の参照先は関数・実行不可");
             return Stream::Unknown;
         }
         let stage = &edit.stage;
         let program = &stage.words[0];
-        if program.contains('/') && crate::shell::builtin_name(stage.executable()) {
+        if program.contains('/') && dispatch::builtin_name(stage.executable()) {
             edit.summary
                 .push_str(&format!("外部パス {program:?}: 作用不明"));
             return Stream::Unknown;
         }
-        if matches!(program.as_str(), "await" | "cancel" | "try:") {
+        if decision.target == Target::Language {
             edit.summary.push_str("この位置で言語操作は実行不可");
             return Stream::Unknown;
         }
-        if crate::shell::builtin_name(program) {
+        if decision.target == Target::Builtin {
             let reason = if edit.capture || pin {
                 Some("組み込みは捕捉不可")
             } else if upstream.is_some() || stage.connected || !stage.redirects.is_empty() {
@@ -588,8 +598,8 @@ impl Live {
                     || !edit.stage.redirects.is_empty()
                     || self.functions.contains(edit.stage.executable())
                     || self.aliases.contains_key(name)
-                    || matches!(name.as_str(), "await" | "cancel" | "try:")
-                    || crate::shell::builtin_name(edit.stage.executable())
+                    || self.decision(name).target == Target::Language
+                    || dispatch::builtin_name(edit.stage.executable())
                     || COMMANDS.contains(&edit.stage.executable())
                 {
                     self.describe(&mut edit, upstream);
@@ -686,8 +696,8 @@ impl Stage {
         self.words[0].rsplit('/').next().unwrap_or_default()
     }
 
-    fn expand(&mut self, aliases: &Aliases) -> Option<String> {
-        let replacement = aliases.get(self.words.first()?)?;
+    fn expand(&mut self, decision: &dispatch::Decision<'_>) -> Option<String> {
+        let replacement = decision.replacement?;
         if let Some(pos) = &mut self.dynamic {
             *pos += replacement.len() - 1;
         }

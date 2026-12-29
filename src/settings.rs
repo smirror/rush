@@ -226,17 +226,3 @@ impl Settings {
         Ok(())
     }
 }
-
-// 一段だけ展開。引数に含まれる空白や演算子は構文として再解釈しない。
-pub fn expand(aliases: &Aliases, cmd: &mut Command) {
-    if let Some(words) = aliases.get(&cmd.program) {
-        cmd.literal_alias = false;
-        cmd.clipboard_request = false;
-        cmd.session_request = false;
-        cmd.program.clone_from(&words[0]);
-        if let Some(pos) = &mut cmd.first_list {
-            *pos += words.len() - 1;
-        }
-        cmd.args.splice(0..0, words[1..].iter().cloned());
-    }
-}

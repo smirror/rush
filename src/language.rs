@@ -133,11 +133,8 @@ pub struct Variables {
 }
 
 impl Variables {
-    pub fn reject_function(&self, name: &str) -> Result<(), String> {
-        if self.functions.contains_key(name) || matches!(name, "await" | "cancel" | "try:") {
-            return Err(format!("{name}: この位置で関数や待機処理は使えません。外部コマンドはパスを明示してください"));
-        }
-        Ok(())
+    pub fn has_function(&self, name: &str) -> bool {
+        self.functions.contains_key(name)
     }
     /// コマンドの引数一つに対応する。展開結果を再解析しない。
     pub fn expand(&self, name: &str) -> Result<String, String> {
@@ -795,7 +792,6 @@ impl Language {
     ) -> Result<T, String> {
         let (name, args) = word(line.trim_matches(SPACE));
         let Some(f) = self.vars.functions.get(name).cloned() else {
-            self.vars.reject_function(name)?;
             return launch(line, &self.vars);
         };
         let [(_, Statement::Command(body))] = f.body.as_slice() else {
