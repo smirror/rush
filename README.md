@@ -26,6 +26,10 @@ if result.status == 0 {
 
 `exit` または空行で Ctrl+D を入力して終了する。対話履歴は `~/.rush_history` に保存する。入力を履歴に残したくないデータは直接貼り付けず、ファイル指定を使う。
 
+## 試したコマンドを自動化する
+
+[引数付きスクリプトの例](docs/automation.md)では `rush --check report.rush` で実行せず検査し、`rush report.rush 'June sales.json'` で入力を1回だけ取得して表と反復で使う。対話では Alt+L で入力を `let r =` に切り替え、確定後に `pin-from rows r.stdout` で再実行せず固定できる。[検証結果と性能比較](docs/automation-verification.md)
+
 ## 日常の操作
 
 `ls -la` と入力すると、隠しファイルを含む詳細表示であることを実行前に説明する。Ctrl+U で入力を消せる。`la` を使うには次を設定する。
