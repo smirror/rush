@@ -33,6 +33,9 @@ fn simple(text: &str) -> Result<Command, String> {
     let Ok([cmd]) = <[_; 1]>::try_from(plan.commands) else {
         return Err("設定にパイプは使えません".into());
     };
+    if cmd.first_list.is_some() {
+        return Err("設定に配列展開は使えません".into());
+    }
     if plan.background || cmd.bytes.is_some() || !cmd.redirects.is_empty() {
         return Err("設定に & やリダイレクトは使えません".into());
     }
@@ -217,6 +220,9 @@ pub fn expand(aliases: &Aliases, cmd: &mut Command) {
         cmd.clipboard_request = false;
         cmd.session_request = false;
         cmd.program.clone_from(&words[0]);
+        if let Some(pos) = &mut cmd.first_list {
+            *pos += words.len() - 1;
+        }
         cmd.args.splice(0..0, words[1..].iter().cloned());
     }
 }

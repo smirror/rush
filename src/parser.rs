@@ -17,6 +17,9 @@ pub enum ByteInput {
 pub struct Command<T = String> {
     pub program: T,
     pub args: Vec<T>,
+    // First argv position supplied by a list, before any wrapper consumes it.
+    // Even a list of length one must not become an executable name.
+    pub first_list: Option<usize>,
     // 展開後の argv だけではファイル名と明示操作を区別できない。
     pub clipboard_request: bool,
     pub session_request: bool,
@@ -81,15 +84,18 @@ impl Pipeline<Word> {
                 return Err("コマンド名が空です".into());
             }
             let mut args = Vec::new();
+            let mut first_list = None;
             for arg in cmd.args {
                 if !arg.literal && arg.value.starts_with("...$") {
                     // Already values: no second pass through glob, pin or variable expansion.
+                    first_list.get_or_insert(args.len());
                     args.extend(spread(&arg.value[4..])?);
                 } else if files
                     && !arg.literal
                     && arg.value.contains(['*', '?'])
                     && !arg.value.starts_with(['$', '@'])
                 {
+                    first_list.get_or_insert(args.len());
                     expand_files(&arg.value, &mut args)?;
                 } else {
                     args.push(resolve(arg)?);
@@ -112,6 +118,7 @@ impl Pipeline<Word> {
                 });
             }
             commands.push(Command {
+                first_list,
                 bytes: cmd.bytes,
                 clipboard_request,
                 session_request,
@@ -365,6 +372,13 @@ pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
                     }
                     command.program = arg;
                 } else {
+                    if command.program.value == "pin"
+                        && command.args.len() < 2
+                        && !arg.literal
+                        && arg.value.starts_with("...$")
+                    {
+                        return Err(Invalid("pin の固定名とコマンド名には配列展開を使えません"));
+                    }
                     command.args.push(arg);
                 }
             }

@@ -97,6 +97,9 @@ impl Stage {
         const ASK: &str = "削除（確認指定）";
         const FORCE: &str = "削除（確認なし指定）";
         const UNKNOWN: &str = "削除（確認動作は不明）";
+        if self.dynamic.is_some() {
+            return UNKNOWN;
+        }
         let (flags, targets) = self.operands();
         let mut action = "削除";
         for flag in flags {
@@ -119,12 +122,7 @@ impl Stage {
             }
         }
         // 展開結果やオペランド後のオプションは OS によって解釈が変わる。
-        if targets.iter().any(|s| {
-            s.starts_with(['$', '@'])
-                || s.starts_with("...$")
-                || s.contains(['*', '?'])
-                || (s.starts_with('-') && s != "-")
-        }) {
+        if targets.iter().any(|s| s.starts_with('-') && s != "-") {
             return UNKNOWN;
         }
         action
@@ -219,7 +217,7 @@ impl Stage {
         )
     }
     pub(super) fn output(&self) -> Stream {
-        if !self.redirects.is_empty() {
+        if self.dynamic.is_some() || !self.redirects.is_empty() {
             return Stream::Unknown;
         }
         match self.executable() {
@@ -249,7 +247,7 @@ impl Stage {
         }
     }
     pub(super) fn check(&self, upstream: Stream) -> &'static str {
-        if !self.redirects.is_empty() {
+        if self.dynamic.is_some() || !self.redirects.is_empty() {
             return "";
         }
         let (flags, args) = self.operands();

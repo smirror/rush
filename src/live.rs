@@ -247,12 +247,16 @@ struct Edit<'a> {
     stage: Stage,
     redirect: Option<(&'static str, usize)>,
     capture: bool,
+    indirect_input: bool,
     prefix: &'a str,
 }
 
 #[derive(Default)]
 struct Stage {
     words: Vec<String>,
+    // An unquoted expansion may supply options, operands or both. Never
+    // infer actions or transfer types from the unexpanded token spelling.
+    dynamic: Option<usize>,
     redirects: String,
     overwrite: bool,
 }
@@ -295,6 +299,7 @@ impl Live {
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
         let name = &edit.stage.words[0];
         if self.functions.contains(name) {
+            edit.indirect_input |= upstream.is_none();
             edit.summary
                 .push_str(&format!("関数 {name:?}（外部へ代行なし・作用不明）"));
             return Stream::Unknown;
@@ -310,6 +315,10 @@ impl Live {
             && edit.stage.words[0] == "pin"
             && edit.stage.words.len() >= 3;
         let inner_alias = if pin {
+            if edit.stage.dynamic.is_some_and(|i| i < 3) {
+                edit.summary.push_str("pin: 展開前のため実行先・作用不明");
+                return Stream::Unknown;
+            }
             edit.stage.words.drain(..2);
             if self.functions.contains(&edit.stage.words[0]) {
                 edit.summary.push_str("pin: 関数非対応");
@@ -461,6 +470,14 @@ impl Live {
                     if edit.stage.words.is_empty() && value.is_empty() {
                         return Err(Issue::Syntax(at, "コマンド名が空です"));
                     }
+                    let raw = &rest[..rest.len() - tail.len()];
+                    if value == raw
+                        && (value.starts_with(['$', '@'])
+                            || value.starts_with("...$")
+                            || value.contains(['*', '?']))
+                    {
+                        edit.stage.dynamic.get_or_insert(edit.stage.words.len());
+                    }
                     edit.stage.words.push(value);
                     required = None;
                 }
@@ -488,7 +505,11 @@ impl Live {
             }
         }
         if !tab && capture {
-            let input = input_kind;
+            let input = if edit.indirect_input {
+                "不明"
+            } else {
+                input_kind
+            };
             let mut words = line.split_whitespace();
             let limits = if words.next() == Some("for") && words.nth(2) == Some("stream") {
                 format!(" [逐次: stdin={input}, 1項目1 MiB]")
@@ -575,6 +596,9 @@ impl Stage {
 
     fn expand(&mut self, aliases: &Aliases) -> Option<String> {
         let replacement = aliases.get(self.words.first()?)?;
+        if let Some(pos) = &mut self.dynamic {
+            *pos += replacement.len() - 1;
+        }
         self.words.splice(..1, replacement.iter().cloned()).next()
     }
     fn operands(&self) -> (&[String], &[String]) {
@@ -615,6 +639,9 @@ impl Stage {
         let command = self.executable();
         let (flags, args) = self.operands();
         let mut text = match command {
+            _ if self.dynamic.is_some() && command != "rm" => {
+                format!("{command}: 展開前のため作用・出力型は不明")
+            }
             "rm" | "chmod" => {
                 let recursive = flags.iter().any(|s| {
                     s == "--recursive"
@@ -677,6 +704,34 @@ mod tests {
             .unwrap();
         assert_eq!(hint.completion(), None);
         hint.display().to_owned()
+    }
+
+    #[test]
+    fn dynamic_arguments_do_not_imply_actions_or_types() {
+        for (line, expected, absent) in [
+            ("tee log", "表示と上書き", "表示と追記"),
+            ("tee -a log", "表示と追記", "表示と上書き"),
+            ("tee '...$opts' log", "表示と上書き", "作用・出力型は不明"),
+            ("tee ...$opts log", "作用・出力型は不明", "表示と上書き"),
+            ("tee $flag log", "作用・出力型は不明", "表示と上書き"),
+            ("tee @flag log", "作用・出力型は不明", "表示と上書き"),
+            ("tee *.log", "作用・出力型は不明", "表示と上書き"),
+            ("jq . | jq .", "[JSON]", "は不明"),
+            ("jq -r . | jq .", "JSON を処理", "[JSON]"),
+            ("jq ...$opts . | jq .", "作用・出力型は不明", "[JSON]"),
+            ("jq . | jq ...$opts .", "作用・出力型は不明", "[JSON]"),
+            ("gzip ...$opts | jq .", "作用・出力型は不明", "[型注意:"),
+            ("pin p jq ...$opts . | jq .", "作用・出力型は不明", "[JSON]"),
+            ("let r = cat <<< $data", "stdin=bytes", "stdin=null"),
+            ("let r = cat < file", "stdin=<file", "stdin=null"),
+            ("let r = cat", "stdin=null", "stdin=不明"),
+        ] {
+            let hint = preview(line);
+            assert!(
+                hint.contains(expected) && !hint.contains(absent),
+                "{line}: {hint}"
+            );
+        }
     }
 
     #[test]

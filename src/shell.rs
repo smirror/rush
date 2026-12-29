@@ -340,6 +340,12 @@ impl Shell {
                     self.status = 1;
                     continue;
                 }
+                if let Some(pos) = &mut first.first_list {
+                    if *pos < 2 {
+                        return Err("pin の固定名とコマンド名にリスト展開は使えません".into());
+                    }
+                    *pos -= 2;
+                }
                 let name = first.args.remove(0);
                 first.program = first.args.remove(0);
                 vars.reject_function(&first.program)?;
@@ -606,6 +612,9 @@ impl Shell {
             vars.reject_function(&cmd.program)?;
             settings::expand(&self.settings.aliases, cmd);
             vars.reject_function(&cmd.program)?;
+            if cmd.program == "alias" && cmd.first_list.is_some() {
+                return Err("別名の定義にリスト展開は使えません".into());
+            }
         }
         Ok((resolved, inputs))
     }

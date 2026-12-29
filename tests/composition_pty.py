@@ -84,6 +84,54 @@ def collisions(root):
     print('PASS try name, pin all stages, dynamic flags and alias input rejection')
 
 
+def provenance(root):
+    for name in ['wrong','jq','tee','consume']:
+        tool(root,name,'echo '+name+' >> launched')
+    for line,values in [
+        ('pin p ...$argv',['wrong']),
+        ('pin ...$argv',['p','wrong']),
+        ('pin p ...$argv | wrong',['wrong','arg']),
+        ("alias save='pin'\nsave p ...$argv",['wrong']),
+        ("alias save='pin p'\nsave ...$argv",['wrong','arg']),
+        ("let wrapper = 'pin'\n$wrapper p ...$argv",['wrong']),
+        ('pin p wr*',['ignored']),
+        ('alias ...$argv\nrunme',['runme','wrong']),
+    ]:
+        r=run(root,line,values)
+        assert r.returncode and not (root/'launched').exists(),(line,r)
+    tool(root,'record',r'''printf '%s\0' "$@" >> received''')
+    for line in ['pin p record ...$argv',"alias save='pin p record'\nsave ...$argv", "alias save='pin p'\nsave record ...$argv"]:
+        r=run(root,line,['wrong','two words'])
+        assert not r.returncode,r
+    assert (root/'received').read_bytes()==b'wrong\0two words\0'*3
+    (root/'.rushrc').write_text("path prepend .\nalias write='tee'\n")
+    def check(fd,command,until):
+        command("let opts = (printf '%s\\n' -a -r).lines()")
+        command('fn sample {\nconsume <<< @rows\n}')
+        for line,expected,forbidden in [
+            ('tee log','表示と上書き','表示と追記'),
+            ('tee -a log','表示と追記','表示と上書き'),
+            ('tee ...$opts log','作用・出力型は不明','表示と上書き'),
+            ('write ...$opts log','作用・出力型は不明','表示と上書き'),
+            ('jq . | jq .','[JSON]','作用・出力型は不明'),
+            ('jq ...$opts . | jq .','| JSON を処理','[JSON]'),
+            ('jq . | jq ...$opts .','作用・出力型は不明','[JSON]'),
+            ('let r = sample','stdin=不明','stdin=null'),
+            ('let r = spawn sample','stdin=不明','stdin=null'),
+            ('for x in stream lines sample {','stdin=不明','stdin=null'),
+        ]:
+            os.write(fd,b'\x1b[200~'+line.encode()+b'\x1b[201~')
+            shown=until(expected.encode())
+            os.write(fd,b'\x03')
+            shown+=until(b'\x1b[?2004l')
+            until(b'%> ')
+            assert forbidden.encode() not in shown,(line,shown[-200:])
+        assert 'alive' in command('echo alive')
+    session(str(root),check)
+    assert not (root/'launched').exists() and not (root/'log').exists()
+    print('PASS spread cannot select pin command; PTY static, conflicting, unknown, downstream, function stdin')
+
+
 def byte_input(root):
     data=bytes(range(256))*4096+b'\n'
     (root/'data').write_bytes(data)
@@ -314,6 +362,6 @@ exec /bin/cat "$@"''')
 
 
 if __name__=='__main__':
-    for test in [dispatch,collisions,byte_input,spread,compose,failure,stream,workflow]:
+    for test in [dispatch,collisions,provenance,byte_input,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))
