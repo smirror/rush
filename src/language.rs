@@ -620,7 +620,9 @@ impl Language {
                 self.vars.functions.insert(name.clone(), f.clone());
                 Ok(0)
             }
-            Statement::Command(line) | Statement::Try(line) => self.command(line, host),
+            Statement::Command(line) | Statement::Try(line) => {
+                self.command(line, host, matches!(stmt, Statement::Try(_)))
+            }
             Statement::If(test, yes, no) => {
                 let (left, rest) = word(test);
                 let (op, right) = word(rest);
@@ -629,7 +631,7 @@ impl Language {
                         self.vars.atom(left)?.scalar()? == self.vars.atom(right)?.scalar()?;
                     equal == (op == "==")
                 } else {
-                    let status = self.command(test, host)?;
+                    let status = self.command(test, host, false)?;
                     if host.exiting() || self.failed.is_some() {
                         return Ok(status);
                     }
@@ -688,10 +690,21 @@ impl Language {
         }
     }
 
-    fn command(&mut self, line: &str, host: &mut impl Host) -> Result<i32, String> {
+    fn command(&mut self, line: &str, host: &mut impl Host, checked: bool) -> Result<i32, String> {
         let (name, args) = word(line.trim_end());
         if matches!(name, "await" | "cancel") {
-            return Ok(self.wait(args, name == "cancel", host)?.status);
+            let result = self.wait(args, name == "cancel", host)?;
+            if checked && result.status != 0 && !result.stderr.is_empty() {
+                // A consumed job cannot be inspected again. Preserve its raw
+                // diagnostic, without merging stdout or changing its status.
+                use std::io::Write;
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(&result.stderr);
+                if !result.stderr.ends_with(b"\n") {
+                    let _ = err.write_all(b"\n");
+                }
+            }
+            return Ok(result.status);
         }
         let Some(f) = self.vars.functions.get(name).cloned() else {
             return host.run(line, &self.vars);

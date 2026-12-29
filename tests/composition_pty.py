@@ -85,7 +85,7 @@ def collisions(root):
 
 
 def provenance(root):
-    for name in ['wrong','jq','tee','consume','gzip']:
+    for name in ['wrong','jq','tee','consume','gzip','git']:
         tool(root,name,'echo '+name+' >> launched')
     for line,values in [
         ('pin p ...$argv',['wrong']),
@@ -113,6 +113,9 @@ def provenance(root):
         command("let flag = ++ '-' 't'")
         command('alias verify gzip $flag')
         command("alias inspect='gzip --unknown'")
+        command("let change = ++ '-' 'C'")
+        command('alias repo git $change')
+        command('alias odd git --unknown')
         command('fn sample {\nconsume <<< @rows\n}')
         for line,expected,forbidden in [
             ('tee log','表示と上書き','表示と追記'),
@@ -123,6 +126,12 @@ def provenance(root):
             ('unsure log','書き込み方法は不明','表示と上書き'),
             ('tee log --append','書き込み方法は不明','表示と上書き'),
             ('tee -- --append','表示と上書き','表示と追記'),
+            ('git -C status reset --hard','警告: 変更を破棄','状態・履歴・差分を表示'),
+            ('repo status reset --hard','警告: 変更を破棄','状態・履歴・差分を表示'),
+            ('git -C reset status','状態・履歴・差分を表示','警告: 変更を破棄'),
+            ('repo reset status','状態・履歴・差分を表示','警告: 変更を破棄'),
+            ('git --unknown status reset --hard','オプションの作用・出力型は不明','状態・履歴・差分を表示'),
+            ('odd status reset --hard','オプションの作用・出力型は不明','状態・履歴・差分を表示'),
             ('gzip -t report.gz','整合性検査','ファイル変更'),
             ('verify report.gz','整合性検査','ファイル変更'),
             ('gzip -c report | jq .','型注意: gzip','整合性検査'),
@@ -147,7 +156,7 @@ def provenance(root):
         assert 'alive' in command('echo alive')
     session(str(root),check)
     assert not (root/'launched').exists() and not (root/'log').exists()
-    print('PASS spread cannot select pin command; PTY static, conflicting, unknown, downstream, function stdin')
+    print('PASS spread cannot select pin command; PTY git -C, aliases, static, conflicting, unknown, downstream, function stdin')
 
 
 def alias_values(root):
@@ -274,7 +283,7 @@ def handoff(root):
 from pathlib import Path
 parent=os.getpid()
 if os.fork(): os._exit(0)
-signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.SIG_IGN if len(sys.argv)>2 else signal.SIG_DFL)
 for _ in range(200):
     if os.getppid()!=parent: break
     time.sleep(.005)
@@ -321,11 +330,14 @@ else:
             command('fn hold_'+mode+' {\n./handoff '+mode+'\n}')
         from itertools import product
         sources=['./handoff wait <<< $r.stdout','./handoff input <<< $r.stdout','hold_output','hold_error']
+        command('fn ignore_int {\n./handoff output ignore\n}')
         checks=list(product(['capture','cancel'],sources))
+        checks.extend(('capture',src) for src in ['ignore_int','./handoff error ignore','./handoff input ignore <<< $r.stdout'])
+        checks.append(('await','ignore_int'))
         # EOF on stream stdout must not release the group if stdin is blocked.
         checks.append(('stream','./handoff input <<< $r.stdout'))
         for action,source in checks:
-            if action=='cancel':
+            if action in ('cancel','await'):
                 command('let job = spawn '+source)
             elif action=='stream':
                 os.write(fd,('for x in stream lines '+source+' {\nlet y = $x\n}\r').encode())
@@ -338,13 +350,19 @@ else:
             if action=='cancel':
                 command('cancel job')
             else:
+                if action=='await':
+                    command('let r = await job',False)
+                    deadline=time.monotonic()+2
+                    while os.tcgetpgrp(fd)!=group:
+                        assert time.monotonic()<deadline
+                        time.sleep(.005)
                 os.write(fd,b'\x03')
                 until(b'%> ')
             gone(descendant)
             gone(group)
             assert command('wc -c <<< $r.stdout').strip().split()[0]==str(len(data))
     session(str(root),check)
-    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin')
+    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await')
 
 
 def spread(root):
@@ -387,6 +405,13 @@ printf '%s\0' $option pre$value "$value" > $path
 
 
 def failure(root):
+    tool(root,'diagnose',r'''printf 'private stdout'; printf 'DIAG_37\000\377' >&2; exit "$1"''')
+    for code,wait,show in [(37,'try: await job',True),(37,'await job',False),(0,'try: await job',False)]:
+        r=run(root,f'let job = spawn diagnose {code}\n{wait}')
+        assert r.returncode==code and not r.stdout,(code,wait,r)
+        assert r.stderr.count(b'DIAG_37\0\xff')==int(show),(code,wait,r)
+    r=run(root,"fn wrap job {\ntry: await job\ntouch missed\n}\nlet job = spawn diagnose 37\nwrap job\ntouch missed")
+    assert r.returncode==37 and r.stderr.startswith(b'DIAG_37\0\xff\n') and b'try:' in r.stderr and not (root/'missed').exists(),r
     definition="fn stop {\ntry: sh -c 'exit 37'\ntouch missed\n}\n"
     for action in ['stop','if stop {\ntrue\n} else {\ntouch missed\n}', 'for x in argv {\nstop\ntouch missed\n}', "try: sh -c 'exit 37'"]:
         r=run(root,definition+action+'\ntouch missed',['a','b'])
@@ -399,7 +424,7 @@ def failure(root):
         assert 'try:' in command('try: false\n./missing')
         assert 'next' in command('echo next')
     session(str(root),check)
-    print('PASS try: failure propagation, conversion errors and REPL recovery')
+    print('PASS try: await raw diagnostic + exit 37, propagation, conversion errors and REPL recovery')
 
 
 def stream(root):
