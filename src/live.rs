@@ -448,6 +448,31 @@ impl Live {
                 edit.indirect_input = true;
                 return Err(format!("{program}: 実行不可（{reason}）"));
             }
+            if stage.dynamic.is_none() {
+                let args = &stage.words[1..];
+                let valid = if crate::settings::directive(program) {
+                    let cmd = crate::parser::Command {
+                        program: program.clone(),
+                        args: args.to_vec(),
+                        literal_alias: alias.is_none()
+                            && matches!(args, [spec] if spec.contains('=')),
+                        ..Default::default()
+                    };
+                    Settings::prepare(&cmd, &self.aliases).map(drop)
+                } else {
+                    dispatch::action(program, args, true).and_then(|action| match action {
+                        dispatch::Action::PinFrom(key, _) => self.typed.pin_slot(key),
+                        dispatch::Action::Workspace if program == "image" => {
+                            self.typed.pin_slot(&args[0])
+                        }
+                        _ => Ok(()),
+                    })
+                };
+                if let Err(reason) = valid {
+                    edit.indirect_input = true;
+                    return Err(format!("{program}: 実行不可（{reason}）"));
+                }
+            }
         }
         if pin {
             if let Some(alias) = &alias {
@@ -801,7 +826,10 @@ impl Stage {
                 let recursive = self.recursive();
                 let scope = if recursive { "再帰" } else { "" };
                 let (action, targets) = match (command, args.split_first()) {
-                    ("rm", _) => (self.removal().to_owned(), args),
+                    ("rm", _) => match self.removal() {
+                        Some(action) => (action.to_owned(), args),
+                        None => return "rm: 作用・確認動作は不明".into(),
+                    },
                     (_, Some((mode, paths))) => (permissions(mode), paths),
                     (_, None) => ("権限（8進数）".to_owned(), args),
                 };
@@ -1015,16 +1043,23 @@ mod tests {
             ("safe --force target", "削除（確認なし指定）"),
             ("force --interactive=always target", "再帰削除（確認指定）"),
             ("safe --interactive=never target", "削除（確認なし指定）"),
-            ("rm -i --unknown target", "削除（確認動作は不明）"),
-            ("safe -I target", "削除（確認動作は不明）"),
-            ("safe $opts target", "削除（確認動作は不明）"),
-            ("safe target -rf", "削除（確認動作は不明）"),
+            ("rm -i --unknown target", "作用・確認動作は不明"),
+            ("safe -I target", "作用・確認動作は不明"),
+            ("safe $opts target", "作用・確認動作は不明"),
+            ("safe target -rf", "作用・確認動作は不明"),
             ("safe -- -rf", "削除（確認指定）"),
             ("rm -rf -- -i", "再帰削除（確認なし指定）"),
         ] {
             let hint = live.hint(line, line.len(), &ctx).unwrap();
             let text = hint.display();
-            assert!(text.contains(&format!("{action} 対象:")), "{line}: {text}");
+            if action.ends_with("不明") {
+                assert!(
+                    text.contains(action) && !text.contains("削除") && !text.contains("対象:"),
+                    "{line}: {text}"
+                );
+            } else {
+                assert!(text.contains(&format!("{action} 対象:")), "{line}: {text}");
+            }
             assert!(
                 !text.contains("（確認指定）") || action.contains("（確認指定）"),
                 "{line}: {text}"
@@ -1079,7 +1114,8 @@ mod tests {
                 r"let x = (cat a\)b | safe -rf victim).text()",
                 "再帰削除（確認なし指定）",
             ),
-            ("let x = (rm -r --unknown victim", "確認動作は不明"),
+            ("let x = (rm -r --unknown victim", "作用・確認動作は不明"),
+            ("let x = (rm -r --help victim", "作用・確認動作は不明"),
             ("if /bin/rm -rf victim {", "再帰削除（確認なし指定）"),
             (
                 "for x in (force -i victim).lines() {",
@@ -1088,8 +1124,14 @@ mod tests {
         ] {
             let hint = live.hint(line, line.len(), &ctx).unwrap();
             let text = hint.display();
+            let warning = if expected.ends_with("不明") {
+                assert!(!text.contains("削除"), "{line}: {text}");
+                "注意: 再帰指定あり"
+            } else {
+                "警告: 再帰削除"
+            };
             assert!(
-                text.contains("警告: 再帰削除") && text.contains(expected),
+                text.contains(warning) && text.contains(expected),
                 "{line}: {text}"
             );
         }

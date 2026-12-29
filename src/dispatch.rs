@@ -65,6 +65,83 @@ pub fn pin_usage(args: &[String], background: bool) -> Result<(), &'static str> 
     }
 }
 
+// Parse literal arguments once, before producing either a hint or an
+// effect. State-dependent checks (job existence, file contents, etc.) stay
+// in the executor. The editor must never look them up by doing I/O.
+pub enum Action<'a> {
+    Cd(Option<&'a String>),
+    PinFrom(&'a str, &'a str),
+    Timeline,
+    Reload,
+    Dirs,
+    Jump(&'a str),
+    Exit(Option<i32>),
+    Jobs,
+    Job(&'a str, usize),
+    Workspace,
+}
+
+pub fn action<'a>(
+    name: &'a str,
+    args: &'a [String],
+    interactive: bool,
+) -> Result<Action<'a>, String> {
+    use Action::*;
+    Ok(match (name, args) {
+        ("cd", _) => Cd(args.first()),
+        ("pin-from", [key, field]) => PinFrom(key, field),
+        ("pin-from", _) => return Err("usage: pin-from NAME RESULT.stdout|RESULT.stderr".into()),
+        ("timeline" | "flow", []) => Timeline,
+        ("flow", [number]) if number.parse::<u64>().is_ok() => Timeline,
+        ("flow", [_]) => return Err("usage: flow [NUMBER]".into()),
+        ("timeline" | "flow", _) => return Err("usage: timeline | flow [NUMBER]".into()),
+        ("reload", []) if interactive => Reload,
+        ("reload", _) => return Err("usage: reload (対話専用)".into()),
+        ("dirs", []) => Dirs,
+        ("jump", [query]) => Jump(query),
+        ("dirs" | "jump", _) => return Err("usage: dirs | jump NUMBER|TEXT".into()),
+        ("exit", _) => Exit(
+            args.first()
+                .map(|v| v.parse())
+                .transpose()
+                .map_err(|_| "usage: exit [status]")?,
+        ),
+        ("jobs", _) => Jobs,
+        ("fg" | "bg" | "wait", _) => {
+            let id = args
+                .first()
+                .and_then(|s| s.trim_start_matches('%').parse().ok())
+                .ok_or_else(|| format!("usage: {name} ID"))?;
+            Job(name, id)
+        }
+        ("pins", []) | ("recall" | "unpin", [_]) | ("compare", [_, _]) => Workspace,
+        ("compare" | "view", [flag, _, _]) if flag == "--side" => Workspace,
+        ("table", [_, fmt]) if matches!(fmt.as_str(), "csv" | "json") => Workspace,
+        ("session", [verb, _]) if matches!(verb.as_str(), "save" | "restore") => Workspace,
+        ("view", [_, scale])
+            if scale
+                .parse::<u32>()
+                .is_ok_and(|pct| (25..=200).contains(&pct)) =>
+        {
+            Workspace
+        }
+        ("image", [_, path]) if path != "--base64" => Workspace,
+        ("image", [_, flag, _]) if flag == "--base64" => Workspace,
+        ("image", _) => {
+            return Err(
+                "usage: image NAME PATH | image NAME --base64 DATA | image NAME --clipboard".into(),
+            )
+        }
+        ("table", _) => return Err("usage: table NAME json|csv".into()),
+        ("session", _) => return Err("usage: session save|restore PATH（直接指定）".into()),
+        ("view", _) => return Err("usage: view NAME 25..200 | view --side LEFT RIGHT".into()),
+        ("compare", _) => return Err("usage: compare [--side] LEFT RIGHT".into()),
+        ("unpin" | "recall", _) => return Err(format!("usage: {name} NAME")),
+        ("pins", _) => return Err("usage: pins".into()),
+        _ => return Err(format!("未対応の組み込み: {name}")),
+    })
+}
+
 pub struct Decision<'a> {
     pub target: Target,
     pub replacement: Option<&'a [String]>,

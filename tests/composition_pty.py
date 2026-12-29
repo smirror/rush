@@ -78,7 +78,7 @@ def collisions(root):
         assert 'リダイレクト' in command("alias other='cat <<< @rows'")
         command("let opts = (printf '%s\\n' -f).lines()")
         os.write(fd,b'rm -i ...$opts')
-        until('削除（確認動作は不明）'.encode())
+        until('rm: 作用・確認動作は不明'.encode())
         os.write(fd,b'\x03')
         until(b'\x1b[?2004l')
         until(b'%> ')

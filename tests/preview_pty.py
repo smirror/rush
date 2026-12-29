@@ -91,6 +91,88 @@ def audit(root):
         discard()
         assert snapshot() == (b'value', b'hit\n'*8)
 
+        # Unknown options may consume the next word, or cause early exit.
+        # A warning about a flag isn't a claim that any file will be removed.
+        command('alias clean ./rm -r')
+        victim = root/'victim'
+        victim.write_bytes(b'keep')
+        for line, flag in [
+            ('rm -r --unknown victim', '再帰指定あり'),
+            ('rm -r --help victim', '再帰指定あり'),
+            ('./rm --unknown -r victim', '再帰指定あり'),
+            ('clean --version victim', '再帰指定あり'),
+            ('let r = clean --help victim', '再帰指定あり'),
+            ('pin p clean --unknown victim', '再帰指定あり'),
+            ('rm -f --unknown victim', '強制指定あり'),
+            ('rm --force --help victim', '強制指定あり'),
+            ('rm -r $flags victim', '再帰指定あり'),
+        ]:
+            for tail in ['', ' | wc -l']:
+                preview(line+tail, [flag, '作用・確認動作は不明'], ['削除', '対象:', '[テキスト]'])
+                discard()
+        for line, label in [('clean -i -f victim', '確認なし指定'), ('rm -rf -i victim', '確認指定'),
+                            ('rm -r -- --unknown', '対象:'), ('rm --recursive -- --help', '対象:')]:
+            preview(line, ['警告: 再帰削除', label], ['作用・確認動作は不明'])
+            discard()
+        assert victim.read_bytes() == b'keep' and snapshot()[1] == b'hit\n'*8
+        print('PASS 18 uncertain rm hints + 4 known, no launch or victim change')
+
+        # A valid reload would discard these in-session settings. Probe both
+        # an actual environment value and the editor's suggestion behavior.
+        command('export RUSH_STATE preserved')
+        (root/'.rushrc').write_text('path prepend .\nexport RUSH_STATE reset\n')
+        command('suggest on')
+        cases = [
+            ('exit invalid', 'usage: exit', 'シェルを終了'),
+            ('exit 2147483648', 'usage: exit', 'シェルを終了'),
+            ('reload extra', 'usage: reload', '置き換え'),
+            ('suggest invalid', 'usage: suggest', '設定を変更'),
+            ('suggest off more', 'usage: suggest', '設定を変更'),
+            ('highlight maybe', 'usage: highlight', '設定を変更'),
+            ('gitprompt invalid', 'usage: gitprompt', '設定を変更'),
+            ('prompt bad', 'usage: prompt', '設定を変更'),
+            ('path prepend a:b', '空または', '設定を変更'),
+            ('export missing', 'usage: export', '設定を変更'),
+            ('unset RUSH_STATE extra', 'usage: unset', '設定を変更'),
+            ('dirs extra', 'usage: dirs', '移動履歴を表示'),
+            ('jump', 'usage: dirs', 'ディレクトリ変更'),
+            ('fg x', 'usage: fg', 'ジョブを再開'),
+            ('wait x', 'usage: wait', 'ジョブを待機'),
+            ('flow invalid', 'usage: flow', '実行記録を表示'),
+            ('pins extra', 'usage: pins', '固定結果を表示'),
+            ('unpin p extra', 'usage: unpin', '固定を解除'),
+            ('compare p', 'usage: compare', '固定結果を表示'),
+            ('pin-from p', 'usage: pin-from', 'バイト列を固定'),
+        ]
+        for i, (line, message, effect) in enumerate(cases):
+            # Keep the sample inside the editor's 100-entry lookback.
+            command('echo history-diagnostic-token')
+            alias = 'bad'+str(i)
+            command('alias '+alias+' '+line)
+            for spelling in [line, alias]:
+                preview(spelling, ['実行不可', message], [effect])
+                result = command('')
+                assert message in result, (spelling, result)
+                assert 'preserved' in command('printenv RUSH_STATE')
+                os.write(fd, b'\x1b[200~echo history-diagnostic-\x1b[201~')
+                until('token  [履歴 →]'.encode())
+                discard()
+        assert 'value' in command('recall p')
+        for line, effect in [('exit 7', 'シェルを終了'), ('reload', '置き換え'),
+                             ('suggest off', '設定を変更'), ('suggest $mode', '作用・出力型は不明')]:
+            preview(line, [effect], ['実行不可'])
+            discard()
+        preview('suggest off', ['設定を変更'])
+        command('')
+        os.write(fd, b'echo history-diagnostic-\x1b[C\r')
+        assert '履歴 →'.encode() not in until(b'\x1b[?2004l')
+        assert b'history-diagnostic-\r\n' in until(b'%> ')
+        preview('reload', ['置き換え'])
+        command('')
+        assert 'reset' in command('printenv RUSH_STATE')
+        assert snapshot() == (b'value', b'hit\n'*8)
+        print('PASS 20 builtin refusals x direct/alias, environment, pin and history preserved; valid suggest and reload take effect')
+
     session(str(root), check)
     print('PASS 5 external redirects, 14 pin refusals + 3 valid, 32 Git hints including pipes; no pre-submit effects')
 

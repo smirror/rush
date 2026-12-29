@@ -153,29 +153,28 @@ impl Stage {
         })
     }
     // rm の -i/-f は集合ではなく、別名の先頭引数を含め左から順に上書きする。
-    pub(super) fn removal(&self) -> &'static str {
+    pub(super) fn removal(&self) -> Option<&'static str> {
         const ASK: &str = "削除（確認指定）";
         const FORCE: &str = "削除（確認なし指定）";
-        const UNKNOWN: &str = "削除（確認動作は不明）";
         if self.dynamic.is_some() {
-            return UNKNOWN;
+            return None;
         }
         let (flags, targets) = self.operands();
         let mut action = "削除";
         for flag in flags {
             match flag.as_str() {
-                "--" => return action,
+                "--" => return Some(action),
                 "--force" | "--interactive=never" => action = FORCE,
                 "--interactive" | "--interactive=always" => action = ASK,
                 "--recursive" | "--verbose" | "--dir" => (),
-                _ if flag.starts_with("--") => return UNKNOWN,
+                _ if flag.starts_with("--") => return None,
                 _ => {
                     for opt in flag[1..].chars() {
                         match opt {
                             'i' => action = ASK,
                             'f' => action = FORCE,
                             'r' | 'R' | 'v' | 'd' => (),
-                            _ => return UNKNOWN,
+                            _ => return None,
                         }
                     }
                 }
@@ -183,9 +182,9 @@ impl Stage {
         }
         // 展開結果やオペランド後のオプションは OS によって解釈が変わる。
         if targets.iter().any(|s| s.starts_with('-') && s != "-") {
-            return UNKNOWN;
+            return None;
         }
-        action
+        Some(action)
     }
 
     pub(super) fn redirect_warning(&self) -> Option<&'static str> {
@@ -266,6 +265,17 @@ impl Stage {
         let (flags, args) = self.operands();
         let long = |flag: &str| flags.iter().any(|s| s == flag);
         match self.executable() {
+            "rm" if self.removal().is_none() => {
+                if self.recursive() {
+                    Some("[注意: 再帰指定あり] ")
+                } else if self.removal_flag('f') || long("--force") || long("--interactive=never") {
+                    Some("[注意: 強制指定あり] ")
+                } else if args.iter().any(|s| s.contains(['*', '?']) || s == "/") {
+                    Some("[注意: 対象範囲を確認] ")
+                } else {
+                    None
+                }
+            }
             "rm" if self.recursive() => Some("[警告: 再帰削除] "),
             "rm" if self.removal_flag('f')
                 || long("--force")
@@ -277,10 +287,8 @@ impl Stage {
             "chmod" if self.dynamic.is_none() && self.recursive() => Some("[警告: 再帰権限変更] "),
             "find"
                 if self.dynamic.is_none()
-                    && self.words[1..]
-                        .iter()
-                        .find(|s| s.starts_with('-'))
-                        .is_some_and(|s| s == "-delete") =>
+                    && matches!(&self.words[1..], [paths @ .., action] if action == "-delete"
+                        && paths.iter().all(|s| !s.starts_with('-') && !matches!(s.as_str(), "!" | "(" | ")"))) =>
             {
                 Some("[警告: 検索結果を削除] ")
             }
@@ -730,9 +738,7 @@ impl Stage {
             "jq" => return "JSON を処理".into(),
             "awk" | "sed" | "tr" | "cut" => return "テキスト処理（式は未評価）".into(),
             "env" | "printenv" => return "環境の表示またはコマンド実行".into(),
-            "alias" | "unalias" | "path" | "export" | "unset" | "prompt" | "suggest" => {
-                return "セッション設定を変更".into()
-            }
+            key if crate::settings::directive(key) => return "セッション設定を変更".into(),
             "git" => {
                 let Some(cmd) = self.git_command() else {
                     return "Git 操作・作用不明".into();

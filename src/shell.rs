@@ -494,58 +494,48 @@ impl Shell {
         if settings::directive(&c.program) {
             return self.settings.apply(c).map(|_| 0);
         }
-        if let Some(result) = self.workspace.run(c) {
-            return result.map(|_| 0);
-        }
-        let arg = c.args.first();
-        match c.program.as_str() {
-            "cd" => {
+        use dispatch::Action;
+        match dispatch::action(&c.program, &c.args, self.interactive)? {
+            Action::Workspace => {
+                return self
+                    .workspace
+                    .run(c)
+                    .ok_or("未対応の固定結果操作")?
+                    .map(|_| 0)
+            }
+            Action::Cd(arg) => {
                 let path = arg
                     .map(PathBuf::from)
                     .or_else(dirs::home_dir)
                     .ok_or("cd: HOME not set")?;
                 self.visits.change(&path)?;
             }
-            "pin-from" => {
-                let [name, field] = c.args.as_slice() else {
-                    return Err("usage: pin-from NAME RESULT.stdout|RESULT.stderr".into());
-                };
+            Action::PinFrom(name, field) => {
                 self.workspace.pin(name, vars.bytes(field)?)?;
             }
-            "timeline" | "flow" => {
+            Action::Timeline => {
                 self.timeline.show(&c.program, &c.args)?;
                 return Ok(self.status);
             }
-            "reload" => {
-                if !self.interactive || !c.args.is_empty() {
-                    return Err("usage: reload (対話専用)".into());
-                }
+            Action::Reload => {
                 let path = dirs::home_dir()
                     .ok_or("reload: HOME not set")?
                     .join(".rushrc");
                 self.settings.reload(&path)?;
             }
-            "dirs" if c.args.is_empty() => self.visits.show(),
-            "jump" if c.args.len() == 1 => self.visits.jump(&c.args[0])?,
-            "dirs" | "jump" => return Err("usage: dirs | jump NUMBER|TEXT".into()),
-            "exit" => {
-                let code = arg
-                    .map(|v| v.parse())
-                    .transpose()
-                    .map_err(|_| "usage: exit [status]")?
-                    .unwrap_or(self.status);
+            Action::Dirs => self.visits.show(),
+            Action::Jump(query) => self.visits.jump(query)?,
+            Action::Exit(code) => {
+                let code = code.unwrap_or(self.status);
                 self.exit = Some(code);
                 return Ok(code);
             }
-            "jobs" => {
+            Action::Jobs => {
                 for (id, (job, _)) in &self.jobs {
                     println!("[{id}] {:?} {} {}", job.state(), job.pgid, job.label);
                 }
             }
-            action => {
-                let id = arg
-                    .and_then(|s| s.trim_start_matches('%').parse::<usize>().ok())
-                    .ok_or_else(|| format!("usage: {action} ID"))?;
+            Action::Job(action, id) => {
                 let (job, _) = self
                     .jobs
                     .get(&id)

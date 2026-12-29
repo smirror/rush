@@ -203,6 +203,8 @@ def preview(root):
             ('chmod -XR 777 data', '作用・出力型は不明', '再帰権限変更'),
             ('rm -Xrecursive data', '確認動作は不明', '再帰削除'),
             ('find . -name -delete', '検索・オプション', '警告: 検索結果を削除'),
+            ('find . -delete --unknown', '位置と意味を確認', '警告: 検索結果を削除'),
+            ('find . -delete --help', '位置と意味を確認', '警告: 検索結果を削除'),
         ]:
             show(line, expected, excluded)
             discard()

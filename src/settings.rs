@@ -69,6 +69,19 @@ pub fn directive(name: &str) -> bool {
     )
 }
 
+// Preparing a change must not read PATH, apply a setting or touch the
+// filesystem. Both the editor and the interpreter validate the same argv.
+pub(crate) enum Change {
+    Highlight(bool),
+    GitPrompt(bool),
+    Suggest(bool),
+    Prompt(Option<(String, String)>),
+    Alias(String, Vec<String>),
+    Unalias(String),
+    Env(String, Option<String>),
+    Path { prepend: bool, dir: String },
+}
+
 impl Settings {
     pub fn load(&mut self, path: &Path) {
         match Self::read(path) {
@@ -121,45 +134,32 @@ impl Settings {
         Ok(())
     }
 
-    pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {
+    pub(crate) fn prepare(cmd: &Command, aliases: &Aliases) -> Result<Change, String> {
         let args = cmd.args.as_slice();
-        match cmd.program.as_str() {
-            "highlight" => {
-                self.highlight = match args {
+        Ok(match cmd.program.as_str() {
+            key @ ("highlight" | "gitprompt" | "suggest") => {
+                let enabled = match args {
                     [value] if value == "on" => true,
                     [value] if value == "off" => false,
-                    _ => return Err("usage: highlight on|off".into()),
+                    _ => return Err(format!("usage: {key} on|off")),
+                };
+                match key {
+                    "highlight" => Change::Highlight(enabled),
+                    "gitprompt" => Change::GitPrompt(enabled),
+                    _ => Change::Suggest(enabled),
                 }
             }
-            "gitprompt" => {
-                self.git_prompt = match args {
-                    [value] if value == "on" => true,
-                    [value] if value == "off" => false,
-                    _ => return Err("usage: gitprompt on|off".into()),
+            "prompt" => Change::Prompt(match args {
+                [reset] if reset == "reset" => None,
+                [ok, fail]
+                    if args.iter().all(|s| {
+                        !s.trim().is_empty() && s.len() <= 120 && !s.chars().any(char::is_control)
+                    }) =>
+                {
+                    Some((ok.clone(), fail.clone()))
                 }
-            }
-            "suggest" => {
-                self.suggest = match args {
-                    [value] if value == "on" => true,
-                    [value] if value == "off" => false,
-                    _ => return Err("usage: suggest on|off".into()),
-                }
-            }
-            "prompt" => {
-                self.prompts = match args {
-                    [reset] if reset == "reset" => None,
-                    [ok, fail]
-                        if args.iter().all(|s| {
-                            !s.trim().is_empty()
-                                && s.len() <= 120
-                                && !s.chars().any(char::is_control)
-                        }) =>
-                    {
-                        Some((ok.clone(), fail.clone()))
-                    }
-                    _ => return Err("usage: prompt 'OK> ' 'ERR> ' | prompt reset".into()),
-                }
-            }
+                _ => return Err("usage: prompt 'OK> ' 'ERR> ' | prompt reset".into()),
+            }),
             "alias" => {
                 validate_alias(cmd)?;
                 let (name, argv) = match args {
@@ -181,15 +181,16 @@ impl Settings {
                 {
                     return Err("alias: 無効な名前または定義です".into());
                 }
-                self.aliases.insert(name.to_owned(), argv);
+                Change::Alias(name.to_owned(), argv)
             }
             "unalias" => {
                 let [name] = args else {
                     return Err("usage: unalias NAME".into());
                 };
-                self.aliases
-                    .remove(name)
-                    .ok_or_else(|| format!("unalias: 未定義: {name:?}"))?;
+                if !aliases.contains_key(name) {
+                    return Err(format!("unalias: 未定義: {name:?}"));
+                }
+                Change::Unalias(name.clone())
             }
             "export" => {
                 let (name, value) = match args {
@@ -197,13 +198,13 @@ impl Settings {
                     [name, value] => (name.as_str(), value.as_str()),
                     _ => return Err("usage: export NAME=VALUE".into()),
                 };
-                self.env.set(identifier(name)?, Some(value.to_owned()))?;
+                Change::Env(identifier(name)?.into(), Some(value.to_owned()))
             }
             "unset" => {
                 let [name] = args else {
                     return Err("usage: unset NAME".into());
                 };
-                self.env.set(identifier(name)?, None)?;
+                Change::Env(identifier(name)?.into(), None)
             }
             "path" => {
                 let [where_, dir] = args else {
@@ -212,16 +213,44 @@ impl Settings {
                 if dir.is_empty() || dir.contains(':') {
                     return Err("path: 空または : を含むパスです".into());
                 }
-                let path = self.env.get("PATH").unwrap_or_default();
-                let new = match where_.as_str() {
-                    "prepend" | "append" if path.is_empty() => dir.clone(),
-                    "prepend" => format!("{dir}:{path}"),
-                    "append" => format!("{path}:{dir}"),
+                let prepend = match where_.as_str() {
+                    "prepend" => true,
+                    "append" => false,
                     _ => return Err("usage: path prepend|append DIR".into()),
+                };
+                Change::Path {
+                    prepend,
+                    dir: dir.clone(),
+                }
+            }
+            _ => return Err(format!("設定項目ではありません: {:?}", cmd.program)),
+        })
+    }
+
+    pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {
+        match Self::prepare(cmd, &self.aliases)? {
+            Change::Highlight(enabled) => self.highlight = enabled,
+            Change::GitPrompt(enabled) => self.git_prompt = enabled,
+            Change::Suggest(enabled) => self.suggest = enabled,
+            Change::Prompt(prompts) => self.prompts = prompts,
+            Change::Alias(name, argv) => {
+                self.aliases.insert(name, argv);
+            }
+            Change::Unalias(name) => {
+                self.aliases.remove(&name);
+            }
+            Change::Env(key, value) => self.env.set(&key, value)?,
+            Change::Path { prepend, dir } => {
+                let path = self.env.get("PATH").unwrap_or_default();
+                let new = if path.is_empty() {
+                    dir
+                } else if prepend {
+                    format!("{dir}:{path}")
+                } else {
+                    format!("{path}:{dir}")
                 };
                 self.env.set("PATH", Some(new))?;
             }
-            _ => return Err(format!("設定項目ではありません: {:?}", cmd.program)),
         }
         Ok(())
     }
