@@ -339,8 +339,8 @@ impl Shell {
             let record = !matches!(first.program.as_str(), "timeline" | "flow");
             // Resolve the inner command once, before both recording and launch.
             let pin = if first.program == "pin" && first.invocation.is_none() {
-                if first.args.len() < 2 || plan.background {
-                    eprintln!("rush: usage: pin NAME COMMAND ...");
+                if let Err(error) = dispatch::pin_usage(&first.args, plan.background) {
+                    eprintln!("rush: {error}");
                     self.status = 1;
                     continue;
                 }

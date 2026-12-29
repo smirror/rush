@@ -84,7 +84,8 @@ impl Hinter for Live {
         let mut text = match scan {
             Ok(Some(edit)) if pending && !line.trim().is_empty() => {
                 format!(
-                    "先行行が未確定: 実行先・作用・出力型は不明、stdin=不明{}",
+                    "{}先行行が未確定: 実行先・作用・出力型は不明、stdin=不明{}",
+                    edit.stage.redirect_warning().unwrap_or_default(),
                     edit.stage.redirects
                 )
             }
@@ -277,6 +278,7 @@ struct Stage {
     words: Vec<String>,
     quoted: [bool; 3],
     connected: bool,
+    background: bool,
     // An unquoted expansion may supply options, operands or both. Never
     // infer actions or transfer types from the unexpanded token spelling.
     dynamic: Option<usize>,
@@ -323,39 +325,57 @@ impl Live {
         dispatch::resolve(name, &self.aliases, |n| self.functions.contains(n))
     }
 
+    // Redirections belong to the stage, not to a recognized executable.
+    // Every potentially runnable stage passes through here, even if the
+    // function body, path or argument effects could not be classified.
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
+        let start = edit.summary.len();
+        if let Some(warning) = edit.stage.redirect_warning() {
+            edit.summary.push_str(warning);
+        }
+        match self.describe_command(edit, upstream, start) {
+            Ok(stream) => {
+                edit.summary.push_str(&edit.stage.redirects);
+                stream
+            }
+            Err(message) => {
+                edit.summary.truncate(edit.pin_start.unwrap_or(start));
+                edit.summary.push_str(&message);
+                Stream::Unknown
+            }
+        }
+    }
+
+    fn describe_command(
+        &self,
+        edit: &mut Edit<'_>,
+        upstream: Option<Stream>,
+        start: usize,
+    ) -> Result<Stream, String> {
         let name = &edit.stage.words[0];
         if edit.pending_bindings {
             edit.summary
                 .push_str("先行コマンドが未確定: 実行先・作用・出力型は不明");
             edit.indirect_input = true;
-            return Stream::Unknown;
+            return Ok(Stream::Unknown);
         }
         let mut decision = self.decision(name);
-        if let Some(start) = edit.pin_start {
+        if edit.pin_start.is_some() {
+            if edit.stage.background {
+                return Err(format!("pin: 実行不可（{}）", dispatch::PIN_USAGE));
+            }
             if decision.target != Target::External {
-                edit.summary.truncate(start);
-                edit.summary
-                    .push_str("pin: 全段が外部コマンドの場合のみ・実行不可");
-                return Stream::Unknown;
+                return Err("pin: 全段が外部コマンドの場合のみ・実行不可".into());
             }
         }
         if decision.target == Target::Function && decision.replacement.is_none() {
             if edit.stage.quoted[0] {
-                edit.summary.push_str("関数名は直接指定が必要・実行不可");
-                return Stream::Unknown;
+                return Err("関数名は直接指定が必要・実行不可".into());
             }
             edit.indirect_input |= upstream.is_none();
-            // Only the function body is unknown. Redirections are applied
-            // to the stage before it starts, independent of its name.
-            if let Some(warning) = edit.stage.redirect_warning() {
-                edit.summary.push_str(warning);
-            }
-            edit.summary.push_str(&format!(
-                "関数 {name:?}（外部へ代行なし・作用不明）{}",
-                edit.stage.redirects
-            ));
-            return Stream::Unknown;
+            edit.summary
+                .push_str(&format!("関数 {name:?}（外部へ代行なし・作用不明）"));
+            return Ok(Stream::Unknown);
         }
         if name.contains('/') && self.functions.contains(edit.stage.executable()) {
             edit.summary.push_str(&format!("外部パス {name:?}: "));
@@ -363,25 +383,25 @@ impl Live {
         let alias = edit.stage.expand(&decision);
         // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
         // single additional expansion for the inner executable, not its args.
-        let pin = !edit.capture
-            && upstream.is_none()
-            && edit.stage.words[0] == "pin"
-            && edit.stage.words.len() >= 3;
+        let pin = !edit.capture && upstream.is_none() && edit.stage.words[0] == "pin";
         let inner_alias = if pin {
-            edit.pin_start = Some(edit.summary.len());
+            edit.pin_start = Some(start);
+            dispatch::pin_usage(&edit.stage.words[1..], edit.stage.background)
+                .map_err(|e| format!("pin: 実行不可（{e}）"))?;
             if edit.stage.dynamic.is_some_and(|i| i < 3) {
                 edit.summary.push_str("pin: 展開前のため実行先・作用不明");
-                return Stream::Unknown;
+                return Ok(Stream::Unknown);
             }
+            self.typed
+                .pin_slot(&edit.stage.words[1])
+                .map_err(|e| format!("pin: 実行不可（{e}）"))?;
             edit.stage.words.drain(..2);
             decision = self.decision(&edit.stage.words[0]);
             if decision.target == Target::Language {
-                edit.summary.push_str("pin: 言語操作は実行不可");
-                return Stream::Unknown;
+                return Err("pin: 言語操作は実行不可".into());
             }
             if decision.target == Target::Function {
-                edit.summary.push_str("pin: 関数非対応");
-                return Stream::Unknown;
+                return Err("pin: 関数非対応・実行不可".into());
             }
             edit.stage.dynamic = edit.stage.dynamic.map(|i| i - 2);
             edit.stage.expand(&decision)
@@ -389,19 +409,12 @@ impl Live {
             None
         };
         if decision.target == Target::Function {
-            edit.summary.push_str("別名の参照先は関数・実行不可");
-            return Stream::Unknown;
+            return Err("別名の参照先は関数・実行不可".into());
         }
         let stage = &edit.stage;
         let program = &stage.words[0];
-        if program.contains('/') && dispatch::builtin_name(stage.executable()) {
-            edit.summary
-                .push_str(&format!("外部パス {program:?}: 作用不明"));
-            return Stream::Unknown;
-        }
         if decision.target == Target::Language {
-            edit.summary.push_str("この位置で言語操作は実行不可");
-            return Stream::Unknown;
+            return Err("この位置で言語操作は実行不可".into());
         }
         if decision.target == Target::Builtin {
             let reason = if edit.capture || pin {
@@ -429,14 +442,9 @@ impl Live {
                 None
             };
             if let Some(reason) = reason {
-                edit.summary
-                    .push_str(&format!("{program}: 実行不可（{reason}）"));
                 edit.indirect_input = true;
-                return Stream::Unknown;
+                return Err(format!("{program}: 実行不可（{reason}）"));
             }
-        }
-        for warning in edit.stage.warnings() {
-            edit.summary.push_str(warning);
         }
         if pin {
             if let Some(alias) = &alias {
@@ -448,11 +456,19 @@ impl Live {
             edit.summary
                 .push_str(&format!("{alias} → {:?}: ", edit.stage.words[0]));
         }
+        if program.contains('/') && dispatch::builtin_name(stage.executable()) {
+            edit.summary
+                .push_str(&format!("外部パス {program:?}: 作用不明"));
+            return Ok(Stream::Unknown);
+        }
+        if let Some(warning) = edit.stage.command_warning() {
+            edit.summary.insert_str(start, warning);
+        }
         if let Some(input) = upstream {
             edit.summary.push_str(edit.stage.check(input));
         }
         edit.summary.push_str(&edit.stage.explain());
-        edit.stage.output()
+        Ok(edit.stage.output())
     }
     // 1 回の呼び出しで完結させる。次の編集に持ち越す仕事も結果もない。
     // None is not an empty command: values, comments and expression suffixes
@@ -549,6 +565,7 @@ impl Live {
                         }
                         if !tab {
                             edit.stage.connected = matches!(op, "|" | "&");
+                            edit.stage.background = op == "&";
                             let output = self.describe(&mut edit, upstream);
                             if matches!(op, "&&" | "||")
                                 && (matches!(
@@ -772,7 +789,7 @@ impl Stage {
     fn explain(&self) -> String {
         let command = self.executable();
         let (_, args) = self.operands();
-        let mut text = match command {
+        match command {
             _ if self.dynamic.is_some() && command != "rm" => {
                 format!("{command}: 展開前のため作用・出力型は不明")
             }
@@ -796,9 +813,7 @@ impl Stage {
             "fg" => "fg: ジョブを再開".into(),
             "exit" => "exit: シェルを終了".into(),
             _ => self.common(command),
-        };
-        text.push_str(&self.redirects);
-        text
+        }
     }
 }
 
@@ -1086,7 +1101,7 @@ mod tests {
                 "[警告: 検索結果を削除] [警告: 上書き]",
             ),
             ("pin r rm -i --unknown target", "確認動作は不明"),
-            ("pin r", "コマンドを実行して結果を固定"),
+            ("pin r", "実行不可（usage: pin NAME COMMAND ...）"),
         ] {
             let text = preview(line);
             assert!(text.contains(expected), "{line}: {text}");

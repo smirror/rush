@@ -262,10 +262,10 @@ impl Stage {
         Some(in_place)
     }
 
-    pub(super) fn warnings(&self) -> impl Iterator<Item = &'static str> {
+    pub(super) fn command_warning(&self) -> Option<&'static str> {
         let (flags, args) = self.operands();
         let long = |flag: &str| flags.iter().any(|s| s == flag);
-        let risk = match self.executable() {
+        match self.executable() {
             "rm" if self.recursive() => Some("[警告: 再帰削除] "),
             "rm" if self.removal_flag('f')
                 || long("--force")
@@ -304,8 +304,7 @@ impl Stage {
                 Some("[警告: 変更を破棄] ")
             }
             _ => None,
-        };
-        risk.into_iter().chain(self.redirect_warning())
+        }
     }
 
     // Global Git options may consume a word which itself looks like a verb.
@@ -315,12 +314,21 @@ impl Stage {
             return None;
         }
         let mut args = &self.words[1..];
+        let mut pager = None;
         while let Some((option, rest)) = args.split_first() {
             args = match option.as_str() {
                 "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => rest.get(1..)?,
-                "--no-pager" | "--paginate" | "-p" | "-P" | "--bare" | "--no-optional-locks" => {
+                "--no-pager" | "--paginate" | "-p" | "-P" => {
+                    let enabled = matches!(option.as_str(), "-p" | "--paginate");
+                    if pager
+                        .replace(enabled)
+                        .is_some_and(|previous| previous != enabled)
+                    {
+                        return None;
+                    }
                     rest
                 }
+                "--bare" | "--no-optional-locks" => rest,
                 s if ["-C", "-c", "--git-dir=", "--work-tree=", "--namespace="]
                     .iter()
                     .any(|p| s.starts_with(p) && s.len() > p.len()) =>
@@ -331,7 +339,33 @@ impl Stage {
                 _ => break,
             };
         }
+        // Global options only locate the verb. Do not infer reset's mode
+        // until its own options, revision count and -- boundary agree.
+        if let [verb, tail @ ..] = args {
+            if verb == "reset" && !Self::reset_options(tail) {
+                return None;
+            }
+        }
         Some(args)
+    }
+
+    fn reset_options(args: &[String]) -> bool {
+        let mut mode = None;
+        let mut revision = false;
+        for (i, arg) in args.iter().enumerate() {
+            match arg.as_str() {
+                "--" => return mode.is_none() || i + 1 == args.len(),
+                "--hard" | "--soft" | "--mixed" | "--merge" | "--keep" => {
+                    if mode.replace(arg).is_some() {
+                        return false;
+                    }
+                }
+                "--quiet" | "-q" => (),
+                s if s.starts_with('-') || s.is_empty() || revision => return false,
+                _ => revision = true,
+            }
+        }
+        true
     }
 
     // Some tools accept options after the first operand, others do not.

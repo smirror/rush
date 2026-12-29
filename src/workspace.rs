@@ -37,6 +37,10 @@ impl Workspace {
     }
 
     pub fn validate_name(&self, name: &str) -> Result<(), String> {
+        Self::validate_slot(name, self.pins.len(), self.pins.contains_key(name))
+    }
+
+    pub(crate) fn validate_slot(name: &str, count: usize, replacing: bool) -> Result<(), String> {
         if !(1..=64).contains(&name.len())
             || !name
                 .bytes()
@@ -44,7 +48,7 @@ impl Workspace {
         {
             return Err("名前は英数字、_、- の 1〜64 文字で指定してください".into());
         }
-        if self.pins.len() == MAX_PINS && !self.pins.contains_key(name) {
+        if count >= MAX_PINS && !replacing {
             return Err(format!(
                 "固定できる結果は {MAX_PINS} 件までです。unpin NAME で解除してください"
             ));

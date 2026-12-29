@@ -17,6 +17,12 @@ pub(super) struct Candidates {
     values: BTreeMap<String, Binding>,
 }
 
+impl Candidates {
+    pub(super) fn pin_slot(&self, name: &str) -> Result<(), String> {
+        Workspace::validate_slot(name, self.pins.len(), self.pins.iter().any(|n| n == name))
+    }
+}
+
 impl Live {
     pub(crate) fn refresh(
         &mut self,

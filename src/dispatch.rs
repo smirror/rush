@@ -53,6 +53,18 @@ pub fn classify(name: &str, function: impl Fn(&str) -> bool) -> Target {
     }
 }
 
+/// The wrapper applies to the whole pipeline. The last stage owns `&` in
+/// the editor; execution already knows the flag when resolving the head.
+pub const PIN_USAGE: &str = "usage: pin NAME COMMAND ...";
+
+pub fn pin_usage(args: &[String], background: bool) -> Result<(), &'static str> {
+    if background || args.len() < 2 || args[1].is_empty() {
+        Err(PIN_USAGE)
+    } else {
+        Ok(())
+    }
+}
+
 pub struct Decision<'a> {
     pub target: Target,
     pub replacement: Option<&'a [String]>,
