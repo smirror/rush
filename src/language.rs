@@ -29,9 +29,27 @@ pub trait Host {
     fn set_status(&mut self, _status: i32) {}
 }
 
+// A typed snapshot is sent over a private pipe. Byte arrays must not turn
+// into millions of individually formatted JSON numbers on each stage.
+mod binary {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u8>, D::Error> {
+        let encoded = <&str>::deserialize(input)?;
+        STANDARD.decode(encoded).map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Output {
+    #[serde(with = "binary")]
     pub stdout: Vec<u8>,
+    #[serde(with = "binary")]
     pub stderr: Vec<u8>,
     pub status: i32,
     pub stages: Vec<(i32, Option<i32>)>,
@@ -42,7 +60,7 @@ pub struct Output {
 enum Value {
     Output(Arc<Output>),
     Job(usize),
-    Bytes(Vec<u8>),
+    Bytes(#[serde(with = "binary")] Vec<u8>),
     Data(Json),
 }
 

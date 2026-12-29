@@ -89,7 +89,11 @@ def interactive(root):
     (root/'.rushrc').write_text('path prepend .\n')
     def check(fd, command, until):
         command('fn waitfn {\ntrue\nhold\n}')
-        for invocation in ['let r = waitfn', 'let r = printf x | waitfn | cat', 'let j = spawn waitfn']:
+        command('fn nested {\nfor x in stream lines hold {\ntrue\n}\n}')
+        command('fn nestedbody {\nfor x in stream lines echo x {\nhold\n}\n}')
+        command('fn nestedjob {\nlet j = spawn hold\nlet r = await j\n}')
+        for invocation in ['let r = waitfn', 'let r = printf x | waitfn | cat', 'let j = spawn waitfn',
+                           'let j = spawn nested', 'let r = nestedbody', 'let j = spawn nestedjob']:
             marker = root/'alive'
             if marker.exists():
                 marker.unlink()
@@ -115,7 +119,7 @@ def interactive(root):
                 assert time.monotonic() < deadline, (invocation, pid)
                 time.sleep(.01)
     session(str(root), check)
-    print('PASS Ctrl+C/cancel of function stages: interrupt-ignoring child gone, REPL restored')
+    print('PASS Ctrl+C/cancel: function stages including nested stream producer/body/spawn, child gone, REPL restored')
 
 
 if __name__ == '__main__':

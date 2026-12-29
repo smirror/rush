@@ -83,7 +83,17 @@ pub struct Job {
     mode: Mode,
     pub label: String,
     progress: Monitor,
-    guard: Option<Arc<std::process::ChildStdin>>,
+    guard: Option<Arc<Lease>>,
+}
+
+/// The last reader, feeder or stage sends a normal-release byte. If a
+/// containing function stage is killed, the kernel closes all of these FDs
+/// without a byte, so a nested private group can detect its lost owner.
+struct Lease(std::process::ChildStdin);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.0.write_all(b".");
+    }
 }
 
 /// Each child publishes exactly one terminal event. Readers need not retain
@@ -183,6 +193,7 @@ fn reap(
     progress: Monitor,
     mode: Mode,
     mut stages: std::collections::HashMap<Pid, StageResult>,
+    mut lease: Option<Arc<Lease>>,
 ) {
     // 共有グループの停止は外側のシェルが扱う。再開直後に古い停止通知で
     // 待機を抜けると、子の終了前に次の文を実行してしまう。
@@ -232,6 +243,9 @@ fn reap(
         };
         if let Some(slot) = stages.remove(&pid) {
             let _ = slot.set((code, signal));
+            if stages.is_empty() {
+                lease.take();
+            }
         }
         if pid == last {
             s.status = code;
@@ -267,8 +281,20 @@ pub fn guard_pipes() -> io::Result<()> {
     unsafe {
         signal(Signal::SIGINT, SigHandler::Handler(guard_interrupt))?;
     }
+    // Arm only over the private startup handshake. A user typing the
+    // internal entry point with null stdin must not signal a process group.
+    let mut handshake = [0; 8];
+    io::stdin().read_exact(&mut handshake)?;
+    if &handshake != b"rush-pg\0" || getpgrp() != nix::unistd::getpid() {
+        return Err(io::Error::other("invalid guard handshake"));
+    }
     io::stdout().write_all(b"\n")?;
-    io::copy(&mut io::stdin().take(1), &mut io::sink())?;
+    let mut release = [0];
+    if io::stdin().read(&mut release)? == 0 && getpgrp() == nix::unistd::getpid() {
+        // Never target the invoking shell or another job. Only this group's
+        // leader may clean up a nested stream after its worker disappeared.
+        let _ = killpg(getpgrp(), Signal::SIGKILL);
+    }
     Ok(())
 }
 
@@ -510,7 +536,8 @@ pub fn launch(
     // Every shell-owned pipe endpoint holds a lease on the private group.
     // A grandchild can keep any subset of stdin/stdout/stderr after all
     // stages exit. Releasing one direction must not strand the others.
-    let guarded = !mode.shared() && (capture.is_some() || feed.is_some());
+    let guarded = !mode.shared()
+        && (capture.is_some() || feed.is_some() || matches!(mode, Mode::Inline | Mode::Background));
     let (guard_pid, guard) = if guarded {
         let mut helper = Process::new(std::env::current_exe()?);
         helper
@@ -522,7 +549,12 @@ pub fn launch(
         let mut child = helper.spawn()?;
         // Wait for the handler before granting terminal ownership or starting
         // the first stage. A stopped helper is observed by the group reaper.
-        let ready = child.stdout.take().unwrap().read_exact(&mut [0u8]);
+        let ready = child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"rush-pg\0")
+            .and_then(|_| child.stdout.take().unwrap().read_exact(&mut [0u8]));
         if let Err(e) = ready {
             let _ = child.kill();
             let _ = child.wait();
@@ -530,7 +562,7 @@ pub fn launch(
         }
         (
             Some(Pid::from_raw(child.id() as i32)),
-            child.stdin.take().map(Arc::new),
+            child.stdin.take().map(|stdin| Arc::new(Lease(stdin))),
         )
     } else {
         (None, None)
@@ -631,15 +663,16 @@ pub fn launch(
         });
     }
     let monitor = progress.clone();
-    thread::spawn(move || reap(pgid, last, monitor, mode, by_pid));
+    let stage_lease = guard.clone();
+    thread::spawn(move || reap(pgid, last, monitor, mode, by_pid, stage_lease));
     Ok(Job {
         pgid,
         stages,
         mode,
         label: label.to_owned(),
         progress,
-        // Stream/collect own the reading side; without it only the feeder
-        // may hold the lease (otherwise Job::wait would await its own drop).
+        // The caller must never wait on its own lease. Stream/collect own
+        // the reading side; stages and feeders release theirs independently.
         guard: if capture.is_some() { guard } else { None },
     })
 }
@@ -647,7 +680,7 @@ pub fn launch(
 // 結果を要求した式だけが、標準出力と標準エラーを並行して読み取る。
 type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 
-fn collect(reader: PipeReader, guard: Option<Arc<std::process::ChildStdin>>) -> Reader {
+fn collect(reader: PipeReader, guard: Option<Arc<Lease>>) -> Reader {
     thread::spawn(move || {
         let _keep_group = guard;
         const LIMIT: u64 = 8 * 1024 * 1024;
