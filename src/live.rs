@@ -270,9 +270,10 @@ struct Edit<'a> {
     capture: bool,
     indirect_input: bool,
     pending_bindings: bool,
-    // Start of the current pin pipeline in the summary. A later ineligible
-    // stage invalidates the whole launch, not just the final command.
-    pin_start: Option<usize>,
+    // A statically rejected stage prevents the entire pipeline from starting.
+    pipeline_start: usize,
+    rejected: bool,
+    pinned: bool,
     prefix: &'a str,
 }
 
@@ -332,6 +333,9 @@ impl Live {
     // Every potentially runnable stage passes through here, even if the
     // function body, path or argument effects could not be classified.
     fn describe(&self, edit: &mut Edit<'_>, upstream: Option<Stream>) -> Stream {
+        if edit.rejected {
+            return Stream::Unknown;
+        }
         let start = edit.summary.len();
         if let Some(warning) = edit.stage.redirect_warning() {
             edit.summary.push_str(warning);
@@ -342,7 +346,8 @@ impl Live {
                 stream
             }
             Err(message) => {
-                edit.summary.truncate(edit.pin_start.unwrap_or(start));
+                edit.rejected = true;
+                edit.summary.truncate(edit.pipeline_start);
                 edit.summary.push_str(&message);
                 Stream::Unknown
             }
@@ -363,7 +368,7 @@ impl Live {
             return Ok(Stream::Unknown);
         }
         let mut decision = self.decision(name);
-        if edit.pin_start.is_some() {
+        if edit.pinned {
             if edit.stage.background {
                 return Err(format!("pin: 実行不可（{}）", dispatch::PIN_USAGE));
             }
@@ -371,7 +376,12 @@ impl Live {
                 return Err("pin: 全段が外部コマンドの場合のみ・実行不可".into());
             }
         }
-        if decision.target == Target::Function && decision.replacement.is_none() {
+        if decision.target == Target::Function {
+            // Decision::apply rejects alias targets that are functions, even
+            // if their name would otherwise open a builtin wrapper such as pin.
+            if decision.replacement.is_some() {
+                return Err("別名の参照先は関数・実行不可".into());
+            }
             if edit.stage.quoted[0] {
                 return Err("関数名は直接指定が必要・実行不可".into());
             }
@@ -386,9 +396,12 @@ impl Live {
         let alias = edit.stage.expand(&decision);
         // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
         // single additional expansion for the inner executable, not its args.
-        let pin = !edit.capture && upstream.is_none() && edit.stage.words[0] == "pin";
+        let pin = decision.target == Target::Builtin
+            && !edit.capture
+            && upstream.is_none()
+            && edit.stage.words[0] == "pin";
         let inner_alias = if pin {
-            edit.pin_start = Some(start);
+            edit.pinned = true;
             dispatch::pin_usage(&edit.stage.words[1..], edit.stage.background)
                 .map_err(|e| format!("pin: 実行不可（{e}）"))?;
             if edit.stage.dynamic.is_some_and(|i| i < 3) {
@@ -411,9 +424,6 @@ impl Live {
         } else {
             None
         };
-        if decision.target == Target::Function {
-            return Err("別名の参照先は関数・実行不可".into());
-        }
         let stage = &edit.stage;
         let program = &stage.words[0];
         if decision.target == Target::Language {
@@ -604,10 +614,14 @@ impl Live {
                                 edit.pending_bindings = true;
                             }
                             upstream = (op == "|").then_some(output);
-                            if upstream.is_none() {
-                                edit.pin_start = None;
+                            if !edit.rejected || upstream.is_none() {
+                                edit.summary.push_str(&format!(" {op} "));
                             }
-                            edit.summary.push_str(&format!(" {op} "));
+                            if upstream.is_none() {
+                                edit.pipeline_start = edit.summary.len();
+                                edit.pinned = false;
+                                edit.rejected = false;
+                            }
                         }
                         edit.stage = Stage::default();
                         required = (op != "&").then_some(at);

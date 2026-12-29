@@ -155,6 +155,48 @@ def interactive(root):
     print('PASS Ctrl+C/cancel: function stages including nested stream producer/body/spawn, child gone, REPL restored')
 
 
+def pin_collision(root):
+    (root/'.rushrc').write_text('path prepend .\n')
+    dest = root/'out'
+    dest.write_bytes(b'untouched')
+    for name in ['printf', 'pin', 'cat', 'p']:
+        tool(root, name, 'touch launched')
+
+    def check(fd, command, until):
+        def hint(line):
+            os.write(fd, b'\x1b[200~'+line.encode()+b'\x1b[201~')
+            until('[未実行] '.encode())
+            text = until(b'\x1b[').decode()
+            unchanged()
+            return text
+
+        def unchanged():
+            assert dest.read_bytes() == b'untouched'
+            assert not (root/'launched').exists() and not (root/'invoked').exists()
+
+        command('alias p pin')
+        command('alias fixed pin result printf')
+        for line in ['p result printf ok > out', 'fixed ok > out']:
+            assert '結果を固定' in hint(line)
+            os.write(fd, b'\x03')
+            until(b'\x1b[?2004l')
+            until(b'%> ')
+        command('fn pin {\ntouch invoked\n}')
+        command('alias late pin')
+        for line in ['p result printf ok > out', 'fixed ok > out', 'late result printf ok > out',
+                     'p result printf ok | cat > out', 'let r = p result printf ok > out']:
+            text = hint(line)
+            assert '関数・実行不可' in text and '結果を固定' not in text and '上書き' not in text, (line, text)
+            assert 'この位置で関数' in command(''), line
+            unchanged()
+        assert '関数 "pin"' in hint('pin')
+        command('')
+        assert (root/'invoked').exists() and not (root/'launched').exists()
+
+    session(str(root), check)
+    print('PASS pin aliases before/after function collision, downstream and capture refusal, no write/launch')
+
+
 def preview(root):
     (root/'existing').write_bytes(b'original')
     (root/'data').write_bytes(b'iii\n')
@@ -214,7 +256,7 @@ def preview(root):
 
 
 if __name__ == '__main__':
-    for case in (capture, short_circuit, stages, interactive, preview):
+    for case in (capture, short_circuit, stages, interactive, pin_collision, preview):
         with tempfile.TemporaryDirectory(prefix='rush-functions-') as home:
             case(Path(home))
         assert not Path(home).exists()
