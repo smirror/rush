@@ -95,6 +95,34 @@ impl Value {
     }
 }
 
+// A statement returns its status and, for a consumed job, the diagnostic
+// belonging to that exact status. A later statement supersedes both. Only
+// the try: boundary that actually stops evaluation prints the diagnostic.
+#[derive(Default)]
+struct Outcome {
+    code: i32,
+    diagnostic: Vec<u8>,
+}
+impl Outcome {
+    fn status(code: i32) -> Self {
+        Self {
+            code,
+            ..Self::default()
+        }
+    }
+    fn report(&self, line: usize) {
+        use std::io::Write;
+        let mut err = std::io::stderr().lock();
+        if !self.diagnostic.is_empty() {
+            let _ = err.write_all(&self.diagnostic);
+            if !self.diagnostic.ends_with(b"\n") {
+                let _ = err.write_all(b"\n");
+            }
+        }
+        let _ = writeln!(err, "rush: {line} 行目: try: 終了コード {}", self.code);
+    }
+}
+
 type Scope = HashMap<String, Value>;
 
 #[derive(Default)]
@@ -567,11 +595,11 @@ impl Language {
     pub fn eval(&mut self, source: &str, host: &mut impl Host) -> Result<i32, String> {
         self.failed = None;
         let (body, _) = parse(&mut source.lines().enumerate(), 0, false)?;
-        self.execute(&body, host)
+        self.execute(&body, host).map(|result| result.code)
     }
 
-    fn execute(&mut self, body: &Block, host: &mut impl Host) -> Result<i32, String> {
-        let mut status = 0;
+    fn execute(&mut self, body: &Block, host: &mut impl Host) -> Result<Outcome, String> {
+        let mut status = Outcome::default();
         for (n, stmt) in body {
             if host.exiting() {
                 break;
@@ -579,20 +607,25 @@ impl Language {
             status = self
                 .statement(stmt, host)
                 .map_err(|e| format!("{n} 行目: {e}"))?;
-            host.set_status(status);
+            host.set_status(status.code);
             if let Some(code) = self.failed {
-                return Ok(code);
+                return Ok(Outcome::status(code));
             }
-            if matches!(stmt, Statement::Try(_)) && status != 0 && !host.exiting() {
-                eprintln!("rush: {n} 行目: try: 終了コード {status}");
-                self.failed = Some(status);
+            if matches!(stmt, Statement::Try(_)) && status.code != 0 && !host.exiting() {
+                status.report(*n);
+                self.failed = Some(status.code);
                 return Ok(status);
             }
         }
         Ok(status)
     }
 
-    fn scoped(&mut self, body: &Block, scope: Scope, host: &mut impl Host) -> Result<i32, String> {
+    fn scoped(
+        &mut self,
+        body: &Block,
+        scope: Scope,
+        host: &mut impl Host,
+    ) -> Result<Outcome, String> {
         if self.vars.locals.len() >= LIMIT {
             return Err("呼び出しが深すぎます".into());
         }
@@ -602,27 +635,25 @@ impl Language {
         result
     }
 
-    fn statement(&mut self, stmt: &Statement, host: &mut impl Host) -> Result<i32, String> {
+    fn statement(&mut self, stmt: &Statement, host: &mut impl Host) -> Result<Outcome, String> {
         match stmt {
             Statement::Let(name, expr) => {
                 let value = self.expression(expr, host)?;
                 if host.exiting() {
-                    return Ok(0);
+                    return Ok(Outcome::default());
                 }
                 self.vars
                     .locals
                     .last_mut()
                     .unwrap_or(&mut self.vars.globals)
                     .insert(name.clone(), value);
-                Ok(0)
+                Ok(Outcome::default())
             }
             Statement::Define(name, f) => {
                 self.vars.functions.insert(name.clone(), f.clone());
-                Ok(0)
+                Ok(Outcome::default())
             }
-            Statement::Command(line) | Statement::Try(line) => {
-                self.command(line, host, matches!(stmt, Statement::Try(_)))
-            }
+            Statement::Command(line) | Statement::Try(line) => self.command(line, host),
             Statement::If(test, yes, no) => {
                 let (left, rest) = word(test);
                 let (op, right) = word(rest);
@@ -631,17 +662,17 @@ impl Language {
                         self.vars.atom(left)?.scalar()? == self.vars.atom(right)?.scalar()?;
                     equal == (op == "==")
                 } else {
-                    let status = self.command(test, host, false)?;
+                    let status = self.command(test, host)?;
                     if host.exiting() || self.failed.is_some() {
                         return Ok(status);
                     }
-                    status == 0
+                    status.code == 0
                 };
                 self.scoped(if cond { yes } else { no }, Scope::new(), host)
             }
             Statement::Stream(name, delimiter, cmd, body) => {
                 let mut source = self.with_pipeline(cmd, |line, vars| host.stream(line, vars))?;
-                let mut status = 0;
+                let mut status = Outcome::default();
                 let read = (|| -> Result<(), String> {
                     while !host.exiting() && self.failed.is_none() {
                         let Some(item) = source.next(*delimiter)? else {
@@ -662,7 +693,7 @@ impl Language {
                 if !cancel && code != 0 {
                     self.failed = Some(code);
                     eprintln!("rush: stream: 送信側の終了コード {code}");
-                    return Ok(code);
+                    return Ok(Outcome::status(code));
                 }
                 Ok(status)
             }
@@ -677,7 +708,7 @@ impl Language {
                         "for には .lines()、.paths0()、argv または JSON 配列が必要です".into(),
                     );
                 };
-                let mut status = 0;
+                let mut status = Outcome::default();
                 for v in values {
                     status =
                         self.scoped(body, Scope::from([(name.clone(), Value::Data(v))]), host)?;
@@ -690,24 +721,17 @@ impl Language {
         }
     }
 
-    fn command(&mut self, line: &str, host: &mut impl Host, checked: bool) -> Result<i32, String> {
+    fn command(&mut self, line: &str, host: &mut impl Host) -> Result<Outcome, String> {
         let (name, args) = word(line.trim_end());
         if matches!(name, "await" | "cancel") {
             let result = self.wait(args, name == "cancel", host)?;
-            if checked && result.status != 0 && !result.stderr.is_empty() {
-                // A consumed job cannot be inspected again. Preserve its raw
-                // diagnostic, without merging stdout or changing its status.
-                use std::io::Write;
-                let mut err = std::io::stderr().lock();
-                let _ = err.write_all(&result.stderr);
-                if !result.stderr.ends_with(b"\n") {
-                    let _ = err.write_all(b"\n");
-                }
-            }
-            return Ok(result.status);
+            return Ok(Outcome {
+                code: result.status,
+                diagnostic: result.stderr,
+            });
         }
         let Some(f) = self.vars.functions.get(name).cloned() else {
-            return host.run(line, &self.vars);
+            return host.run(line, &self.vars).map(Outcome::status);
         };
         let scope = self.arguments(&f, args)?;
         self.scoped(&f.body, scope, host)
