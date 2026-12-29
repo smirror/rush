@@ -86,7 +86,8 @@ def quoted_atoms(root):
                      'let j = spawn '+call+'\nlet r = await j\ncat <<< $r.stdout',
                      'for x in stream chunks '+call+' {\ncat <<< $x\n}',
                      call+' | cat', 'true | '+call+' | cat', 'true | '+call,
-                     'let v = (true | '+call+' | cat).text()\nprintf %s $v']:
+                     'let v = (true | '+call+' | cat).text()\nprintf %s $v',
+                     'let v = ('+call.replace('show ', 'show 2>&1 ', 1)+').text()\nprintf %s $v']:
             r = run(root, definition + expr)
             assert (r.stdout, r.stderr, r.returncode) == (expected, b'', 0), (expr, r)
             checked = subprocess.run([RUSH, '--check', 'test.rush'], cwd=root, env=dict(HOME=str(root), PATH='/usr/bin:/bin'),
@@ -108,7 +109,7 @@ def quoted_atoms(root):
 
     def check(fd, command, until):
         command(definition.rstrip())
-        for expr in ['show "end\\" | cat', 'let r = (show "end\\")']:
+        for expr in ['show "end\\" | cat', 'let r = (show "end\\")', 'let r = (show 2>&1 "end\\")']:
             os.write(fd, b'\x1b[200~'+expr.encode()+b'\x1b[201~')
             until('[未実行] '.encode())
             text = until(b'\x1b[').decode()
@@ -117,7 +118,7 @@ def quoted_atoms(root):
             until(b'\x1b[?2004l')
             until(b'%> ')
     session(str(root), check)
-    print('PASS 6 quoted atoms x 8 modes: exact argv/output, --check, PTY, shell escapes and malformed inputs')
+    print('PASS 6 quoted atoms x 9 modes: exact argv/output, --check, PTY, 2>&1, shell escapes and malformed inputs')
 
 
 def stages(root):

@@ -308,6 +308,8 @@ pub(crate) fn command_expr<'a>(
     while let Some((i, c)) = chars.next() {
         match (quote, c) {
             (None, ')') => return Ok((&expr[..i], &expr[i + 1..])),
+            // The ampersand in 2>&1 redirects stderr within the same stage.
+            (None, '&') if expr[..i].ends_with("2>") && expr[i..].starts_with("&1") => (),
             (None, '|' | '&') => typed = typed_stage(&expr[i + 1..]),
             (None, '\'' | '"') => {
                 // Redirect paths still obey ordinary shell quoting.
