@@ -118,13 +118,22 @@ def static_check(home):
     for bad in ['let r = (cat', 'let r = spawn cat &', 'cat |', 'fn f {\ncat >\n}', "let x = 'abc"]:
         inspect(prefix + bad, 2)
 
+    invalid_lines = [invalid, 'true && echo ok &', 'false || echo ok &',
+                     'await', 'cancel', 'if await {', 'if cancel {', 'if await a b {']
+    for valid in ['true && echo ok', 'echo ok &', "echo '&& ok &'", 'if await job {\n}', 'if cancel job {\n}']:
+        inspect(prefix + valid, 0)
+
     def check(fd, command, until):
-        os.write(fd, (prefix + invalid).encode())
-        until(expected)
-        os.write(fd, b'\x03')
-        until(b'\x1b[?2004l')
-        until(b'%> ')
-        assert not (root/'marker').exists()
+        for line in invalid_lines:
+            source_text = prefix + line + ('\n}' if line.endswith(' {') else '')
+            reason = inspect(source_text, 2).strip().removeprefix(b'rush: ')
+            assert reason.startswith('2 行目: '.encode()), reason
+            os.write(fd, (prefix + line).encode())
+            until(reason)
+            os.write(fd, b'\x03')
+            until(b'\x1b[?2004l')
+            until(b'%> ')
+            assert not (root/'marker').exists()
     session(home, check)
     print('PASS: --check and live diagnostic match, no creation, expansion or FIFO wait')
 

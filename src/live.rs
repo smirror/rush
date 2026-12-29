@@ -74,7 +74,6 @@ impl Hinter for Live {
             line
         };
         let scan = self.scan(line, false, start);
-        let syntax_error = matches!(scan, Err(Issue::Syntax(..)));
         let mut text = match scan {
             Ok(Some(edit)) => edit.summary,
             Ok(None) => String::new(),
@@ -88,8 +87,10 @@ impl Hinter for Live {
             let head = line.split_whitespace().next();
             let header =
                 matches!(head, Some("if" | "for" | "fn")) && line.trim_end().ends_with(" {");
-            if syntax_error || header || matches!(head, Some("let" | "spawn" | "await" | "cancel"))
-            {
+            // A successful preview scan is not a syntax check: e.g. a final
+            // '&' cannot be combined with a conditional list. Check every
+            // statement, leaving context-dependent closing braces to the block parser.
+            if !matches!(line.trim(), "}" | "} else {") {
                 // Check a complete header without requiring the body while editing.
                 let closed;
                 let statement = if header {

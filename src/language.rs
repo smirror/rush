@@ -388,13 +388,17 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
             _ => pipeline(capture_parts(expr)?.0, true),
         }
     }
+    // Mirrors Language::command for both an ordinary statement and an if test.
+    fn command(line: &str, pipeline: CheckPipeline) -> Result<(), String> {
+        match word(line.trim_end()) {
+            ("await" | "cancel", args) => atom(args),
+            _ => pipeline(line, false),
+        }
+    }
     fn walk(block: &Block, pipeline: CheckPipeline) -> Result<(), String> {
         for (n, stmt) in block {
             let result = match stmt {
-                Statement::Command(line) => match word(line.trim_end()) {
-                    ("await" | "cancel", args) => atom(args),
-                    _ => pipeline(line, false),
-                },
+                Statement::Command(line) => command(line, pipeline),
                 Statement::Let(_, expr) => expression(expr, pipeline),
                 Statement::If(test, _, _) => {
                     let (left, rest) = word(test);
@@ -402,7 +406,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
                     if matches!(op, "==" | "!=") {
                         atom(left).and_then(|_| atom(right))
                     } else {
-                        pipeline(test, false)
+                        command(test, pipeline)
                     }
                 }
                 Statement::For(_, expr, _) if expr.starts_with('(') => expression(expr, pipeline),
