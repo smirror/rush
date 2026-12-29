@@ -153,11 +153,13 @@ impl Stage {
                 Some("[警告: 直接編集] ")
             }
             "git"
-                if args.first().is_some_and(|s| s == "reset")
-                    && args
-                        .iter()
-                        .take_while(|s| *s != "--")
-                        .any(|s| s == "--hard") =>
+                if self.git_command().is_some_and(|args| {
+                    args.first().is_some_and(|s| s == "reset")
+                        && args
+                            .iter()
+                            .take_while(|s| *s != "--")
+                            .any(|s| s == "--hard")
+                }) =>
             {
                 Some("[警告: 変更を破棄] ")
             }
@@ -165,6 +167,32 @@ impl Stage {
         };
         risk.into_iter()
             .chain(self.overwrite.then_some("[警告: 上書き] "))
+    }
+
+    // Global Git options may consume a word which itself looks like a verb.
+    // Only recognize forms whose arity we know; never read the target repo.
+    fn git_command(&self) -> Option<&[String]> {
+        if self.dynamic.is_some() {
+            return None;
+        }
+        let mut args = &self.words[1..];
+        while let Some((option, rest)) = args.split_first() {
+            args = match option.as_str() {
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => rest.get(1..)?,
+                "--no-pager" | "--paginate" | "-p" | "-P" | "--bare" | "--no-optional-locks" => {
+                    rest
+                }
+                s if ["-C", "-c", "--git-dir=", "--work-tree=", "--namespace="]
+                    .iter()
+                    .any(|p| s.starts_with(p) && s.len() > p.len()) =>
+                {
+                    rest
+                }
+                s if s.starts_with('-') => return None,
+                _ => break,
+            };
+        }
+        Some(args)
     }
 
     // Some tools accept options after the first operand, others do not.
@@ -231,8 +259,9 @@ impl Stage {
             // Dedicated parsers, literal arguments and possibility statements
             // do not rely on a default mode. Other commands need an explicit
             // option rule before we claim their ordinary action.
-            "rm" | "tee" | "find" | "git" | "curl" | "tar" | "awk" | "tr" | "cut" | "echo"
-            | "printf" | "alias" | "env" | "printenv" => true,
+            "git" => self.git_command().is_some(),
+            "rm" | "tee" | "find" | "curl" | "tar" | "awk" | "tr" | "cut" | "echo" | "printf"
+            | "alias" | "env" | "printenv" => true,
             _ => self.opts("", &[]),
         }
     }
@@ -501,12 +530,17 @@ impl Stage {
                 return "セッション設定を変更".into()
             }
             "git" => {
-                return match args.first().map(String::as_str) {
-                    Some("status" | "log" | "diff") => "Git の状態・履歴・差分を表示",
+                let Some(cmd) = self.git_command() else {
+                    return "Git 操作・作用不明".into();
+                };
+                return match cmd.first().map(String::as_str) {
+                    Some("status" | "log" | "diff") if cmd.len() == 1 => {
+                        "Git の状態・履歴・差分を表示"
+                    }
                     Some("push" | "fetch" | "pull" | "clone") => "Git 通信・変更の可能性",
                     _ => "Git 操作・変更の可能性",
                 }
-                .into()
+                .into();
             }
             "wait" => "ジョブを待機".into(),
             "bg" => "バックグラウンド再開".into(),

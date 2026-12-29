@@ -990,6 +990,35 @@ mod tests {
     }
 
     #[test]
+    fn git_global_options_do_not_supply_verbs() {
+        let warning = "警告: 変更を破棄";
+        let read = "状態・履歴・差分を表示";
+        let unknown = "オプションの作用・出力型は不明";
+        for (line, expected, excluded) in [
+            ("git -C status reset --hard", warning, read),
+            ("git -Cstatus reset --hard", warning, read),
+            ("git -C status -C log -c x.y=z reset --hard", warning, read),
+            (
+                "git --git-dir status --work-tree=diff reset --hard",
+                warning,
+                read,
+            ),
+            ("git -C reset status", read, warning),
+            ("git --no-pager -C reset log", read, warning),
+            ("git --unknown status reset --hard", unknown, read),
+            ("git -C", unknown, read),
+            ("git -C status reset -- --hard", "Git 操作", warning),
+            ("git ...$opts status reset --hard", "展開前", read),
+        ] {
+            let hint = preview(line);
+            assert!(
+                hint.contains(expected) && !hint.contains(excluded),
+                "{line}: {hint}"
+            );
+        }
+    }
+
+    #[test]
     fn risk_and_type_diagnostics_are_conservative() {
         for (line, expected) in [
             ("rm -irf files", "警告: 再帰削除"),
