@@ -85,7 +85,7 @@ def collisions(root):
 
 
 def provenance(root):
-    for name in ['wrong','jq','tee','consume','gzip','git']:
+    for name in ['wrong','jq','tee','consume','gzip','git','rg','grep','tail']:
         tool(root,name,'echo '+name+' >> launched')
     for line,values in [
         ('pin p ...$argv',['wrong']),
@@ -116,6 +116,9 @@ def provenance(root):
         command("let change = ++ '-' 'C'")
         command('alias repo git $change')
         command('alias odd git --unknown')
+        for alias,program,prefix,option in [('replace','rg','-','r'), ('walk','grep','-','r'), ('watch','tail','-','F'), ('follow','tail','--','follow')]:
+            command(f"let flag = ++ '{prefix}' '{option}'")
+            command(f'alias {alias} {program} $flag')
         command('fn sample {\nconsume <<< @rows\n}')
         for line,expected,forbidden in [
             ('tee log','表示と上書き','表示と追記'),
@@ -126,6 +129,16 @@ def provenance(root):
             ('unsure log','書き込み方法は不明','表示と上書き'),
             ('tee log --append','書き込み方法は不明','表示と上書き'),
             ('tee -- --append','表示と上書き','表示と追記'),
+            ('rg -r NEW OLD file','オプションの作用・出力型は不明','再帰'),
+            ('replace NEW OLD file','オプションの作用・出力型は不明','再帰'),
+            ('grep -r OLD dir','再帰','作用・出力型は不明'),
+            ('walk OLD dir','再帰','作用・出力型は不明'),
+            ('tail -F log','末尾を追跡・待機','末尾を読む'),
+            ('watch log','末尾を追跡・待機','末尾を読む'),
+            ('tail --follow log','末尾を追跡・待機','末尾を読む'),
+            ('follow log','末尾を追跡・待機','末尾を読む'),
+            ('tail log','末尾を読む','追跡・待機'),
+            ('tail --unknown log','オプションの作用・出力型は不明','末尾を読む'),
             ('git -C status reset --hard','警告: 変更を破棄','状態・履歴・差分を表示'),
             ('repo status reset --hard','警告: 変更を破棄','状態・履歴・差分を表示'),
             ('git -C reset status','状態・履歴・差分を表示','警告: 変更を破棄'),
@@ -156,7 +169,7 @@ def provenance(root):
         assert 'alive' in command('echo alive')
     session(str(root),check)
     assert not (root/'launched').exists() and not (root/'log').exists()
-    print('PASS spread cannot select pin command; PTY git -C, aliases, static, conflicting, unknown, downstream, function stdin')
+    print('PASS spread cannot select pin command; PTY rg/grep/tail/git -C, aliases, static, conflicting, unknown, downstream, function stdin')
 
 
 def alias_values(root):
@@ -412,6 +425,18 @@ def failure(root):
         assert r.stderr.count(b'DIAG_37\0\xff')==int(show),(code,wait,r)
     r=run(root,"fn wrap job {\ntry: await job\ntouch missed\n}\nlet job = spawn diagnose 37\nwrap job\ntouch missed")
     assert r.returncode==37 and r.stderr.startswith(b'DIAG_37\0\xff\n') and b'try:' in r.stderr and not (root/'missed').exists(),r
+    for body,code,expected in [
+        ('await job',37,1),('try: await job',37,1),
+        ('if true {\nawait job\n}',37,1),
+        ('for x in argv {\nawait job\n}',37,1),
+        ('await job\ntrue',0,0),('await job\nfalse',1,0),
+        ('if await job {\nfalse\n} else {\ntrue\n}',0,0),
+    ]:
+        source='fn wrap job {\n'+body+'\n}\nfn outer job {\nwrap job\n}\nlet job = spawn diagnose 37\n'
+        for call in ['try: wrap job','try: outer job']:
+            r=run(root,source+call,['once'])
+            assert r.returncode==code and not r.stdout and r.stderr.count(b'DIAG_37\0\xff')==expected,(body,call,r)
+            assert r.stderr.count(b'try:')==int(code!=0),(body,call,r.stderr)
     definition="fn stop {\ntry: sh -c 'exit 37'\ntouch missed\n}\n"
     for action in ['stop','if stop {\ntrue\n} else {\ntouch missed\n}', 'for x in argv {\nstop\ntouch missed\n}', "try: sh -c 'exit 37'"]:
         r=run(root,definition+action+'\ntouch missed',['a','b'])
@@ -424,7 +449,7 @@ def failure(root):
         assert 'try:' in command('try: false\n./missing')
         assert 'next' in command('echo next')
     session(str(root),check)
-    print('PASS try: await raw diagnostic + exit 37, propagation, conversion errors and REPL recovery')
+    print('PASS try: await raw diagnostic + exit 37, 14 wrapper cases, conversion errors and REPL recovery')
 
 
 def stream(root):

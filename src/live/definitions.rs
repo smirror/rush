@@ -247,15 +247,18 @@ impl Stage {
             "sort" => self.opts("rfnou", &["--reverse", "--numeric-sort"]),
             "uniq" => self.opts("cdiu", &["--count", "--repeated", "--unique"]),
             "wc" => self.opts("l", &["--lines"]),
-            "grep" | "rg" => self.opts("ivncEwFxrR", &["--ignore-case", "--line-number"]),
+            "grep" => self.opts("ivncEwFxrR", &["--ignore-case", "--line-number"]),
+            // rg -r consumes a replacement; -R and -E are not grep flags either.
+            "rg" => self.opts("ivncwFx", &["--ignore-case", "--line-number"]),
             "ls" => self.opts("alARh1dtSFr", &["--all"]),
             "cat" => self.opts("nbsvET", &["--number"]),
             "chmod" => self.opts("Rfv", &["--recursive"]),
             "mkdir" => self.opts("p", &["--parents"]),
-            "cp" | "mv" => self.opts("ariRfpv", &["--recursive"]),
-            "head" => self.opts("nc", &["--lines"]),
-            "tail" => self.opts("fncF", &["--lines", "--follow"]),
-            "sed" => self.opts("ineEr", &["--in-place"]),
+            "cp" => self.opts("ariRfpv", &["--recursive"]),
+            "mv" => self.opts("ifv", &[]),
+            "head" => self.opts("", &[]),
+            "tail" => self.opts("fF", &["--follow", "--follow=name", "--follow=descriptor"]),
+            "sed" => self.opts("inEr", &["--in-place"]),
             // Dedicated parsers, literal arguments and possibility statements
             // do not rely on a default mode. Other commands need an explicit
             // option rule before we claim their ordinary action.
@@ -439,7 +442,7 @@ impl Stage {
                 if flag('n') {
                     s.push_str("・行番号");
                 }
-                if flag('r') || flag('R') {
+                if command == "grep" && (flag('r') || flag('R')) {
                     s.push_str("・再帰");
                 }
                 if flag('c') {
@@ -497,7 +500,15 @@ impl Stage {
                     .into()
             }
             "head" => "先頭を読む".into(),
-            "tail" if flag('f') => "末尾を追跡・待機".into(),
+            "tail"
+                if flag('f')
+                    || flag('F')
+                    || flags
+                        .iter()
+                        .any(|s| s == "--follow" || s.starts_with("--follow=")) =>
+            {
+                "末尾を追跡・待機".into()
+            }
             "tail" => "末尾を読む".into(),
             "pwd" => return "現在のディレクトリを表示".into(),
             "echo" | "printf" => return "引数を出力".into(),
