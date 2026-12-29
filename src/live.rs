@@ -27,7 +27,9 @@ pub struct Live {
     functions: std::collections::HashSet<String>,
     pub line_offset: usize,
     budget: Duration,
-    path: Option<String>,
+    // None keeps unconfigured helpers offline. A configured helper reads
+    // inherited PATH only for explicit Tab; unset/overridden PATH is final.
+    path: Option<std::cell::OnceCell<String>>,
     aliases: Aliases,
     suggest: bool,
     color: bool,
@@ -238,6 +240,7 @@ impl Completer for Live {
                 || choices == PATH
                 || (choices.is_empty() && !edit.prefix.starts_with('-'))
             {
+                let path = path.get_or_init(|| std::env::var("PATH").unwrap_or_default());
                 matches.extend(crate::completion::candidates(
                     path,
                     edit.prefix,
@@ -314,7 +317,7 @@ enum Issue {
 
 impl Live {
     pub fn configure(&mut self, settings: &Settings) {
-        self.path = Some(settings.env.get("PATH").unwrap_or_default());
+        self.path = Some(settings.env.completion_path());
         self.color = settings.highlight
             && std::env::var_os("NO_COLOR").is_none()
             && std::env::var("TERM").as_deref() != Ok("dumb");
@@ -850,6 +853,27 @@ mod tests {
             .unwrap();
         assert_eq!(hint.completion(), None);
         hint.display().to_owned()
+    }
+
+    #[test]
+    fn inherited_path_is_lazy_but_session_overrides_are_final() {
+        let mut live = Live::default();
+        let history = DefaultHistory::new();
+        let ctx = Context::new(&history);
+        let mut settings = Settings::default();
+        live.configure(&settings);
+        let _ = live.hint("echo hi", 7, &ctx);
+        assert!(live.path.as_ref().unwrap().get().is_none());
+        live.complete("ech", 3, &ctx).unwrap();
+        assert!(live.path.as_ref().unwrap().get().is_some());
+        for value in [Some("/example/bin"), None] {
+            settings.env.set("PATH", value.map(str::to_owned)).unwrap();
+            live.configure(&settings);
+            assert_eq!(
+                live.path.as_ref().unwrap().get().unwrap(),
+                value.unwrap_or_default()
+            );
+        }
     }
 
     #[test]

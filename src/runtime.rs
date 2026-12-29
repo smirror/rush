@@ -461,6 +461,12 @@ impl Environment {
             .cloned()
             .unwrap_or_else(|| std::env::var(name).ok())
     }
+    pub fn completion_path(&self) -> std::cell::OnceCell<String> {
+        match self.0.get("PATH") {
+            Some(value) => std::cell::OnceCell::from(value.clone().unwrap_or_default()),
+            None => std::cell::OnceCell::new(),
+        }
+    }
     fn apply(&self, p: &mut Process) {
         for (name, value) in &self.0 {
             if let Some(value) = value {
