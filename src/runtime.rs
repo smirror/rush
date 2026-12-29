@@ -536,8 +536,17 @@ pub fn launch(
     // Every shell-owned pipe endpoint holds a lease on the private group.
     // A grandchild can keep any subset of stdin/stdout/stderr after all
     // stages exit. Releasing one direction must not strand the others.
+    // A function stage can exit on SIGINT before its own children. Keep a
+    // signal target for the whole foreground pipeline even without capture.
+    let function_tty = mode == Mode::Foreground
+        && capture.is_none()
+        && feed.is_none()
+        && commands.iter().any(|cmd| cmd.invocation.is_some());
     let guarded = !mode.shared()
-        && (capture.is_some() || feed.is_some() || matches!(mode, Mode::Inline | Mode::Background));
+        && (function_tty
+            || capture.is_some()
+            || feed.is_some()
+            || matches!(mode, Mode::Inline | Mode::Background));
     let (guard_pid, guard) = if guarded {
         let mut helper = Process::new(std::env::current_exe()?);
         helper
@@ -546,9 +555,14 @@ pub fn launch(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
+        if function_tty {
+            // The helper now leads the group. Take the tty before any stage
+            // can try to read it. `false` rules out the single-exec fast path.
+            prepare(&mut helper, false)?;
+        }
         let mut child = helper.spawn()?;
-        // Wait for the handler before granting terminal ownership or starting
-        // the first stage. A stopped helper is observed by the group reaper.
+        // Wait for the handler before starting the first stage. A stopped
+        // helper is observed by the group reaper.
         let ready = child
             .stdin
             .as_mut()

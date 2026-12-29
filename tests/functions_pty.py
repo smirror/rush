@@ -88,11 +88,16 @@ def interactive(root):
     tool(root, 'hold', 'trap "" INT; echo $$ > alive; exec sleep 12')
     (root/'.rushrc').write_text('path prepend .\n')
     def check(fd, command, until):
+        command('fn readfn {\nhead -n 1\nreturn\n}')
+        command('readfn | tr a-z A-Z', False)
+        os.write(fd, b'foreground\n')
+        until(b'FOREGROUND\r\n')
+        until(b'%> ')
         command('fn waitfn {\ntrue\nhold\n}')
         command('fn nested {\nfor x in stream lines hold {\ntrue\n}\n}')
         command('fn nestedbody {\nfor x in stream lines echo x {\nhold\n}\n}')
         command('fn nestedjob {\nlet j = spawn hold\nlet r = await j\n}')
-        for invocation in ['let r = waitfn', 'let r = printf x | waitfn | cat', 'let j = spawn waitfn',
+        for invocation in ['printf x | waitfn', 'let r = waitfn', 'let r = printf x | waitfn | cat', 'let j = spawn waitfn',
                            'let j = spawn nested', 'let r = nestedbody', 'let j = spawn nestedjob']:
             marker = root/'alive'
             if marker.exists():
