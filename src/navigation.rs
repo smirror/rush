@@ -173,9 +173,11 @@ mod tests {
     fn git_output_is_bounded_and_timeout_discards_partial_results() {
         for (script, expected) in [
             ("printf topic; exit 1", Some((1, b"topic".to_vec()))),
+            // Keep the pipe-pressure case independent of printf's maximum
+            // field width (uutils rejects a 100,000-column number).
             (
-                "/usr/bin/printf '%0100000d' 0",
-                Some((0, vec![b'0'; PREFIX_LIMIT])),
+                "exec /bin/dd if=/dev/zero bs=100000 count=1 2>/dev/null",
+                Some((0, vec![0; PREFIX_LIMIT])),
             ),
             ("printf partial; exec /bin/sleep 5", None),
             ("exec 1>&-; exec /bin/sleep 5", None),
