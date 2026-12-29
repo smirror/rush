@@ -37,7 +37,7 @@ pub trait Host {
 // A typed snapshot is sent over a private pipe. Byte arrays must not turn
 // into millions of individually formatted JSON numbers on each stage.
 mod binary {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
@@ -247,11 +247,7 @@ impl Variables {
             .or_else(|| self.globals.get(name))
             .ok_or_else(|| format!("未定義の変数: {name}"))?
             .clone();
-        if name == path {
-            Ok(v)
-        } else {
-            v.fields(keys)
-        }
+        if name == path { Ok(v) } else { v.fields(keys) }
     }
 
     // 比較と関数の引数ではコマンドを暗黙に起動しない。
@@ -972,7 +968,7 @@ impl Language {
             "spawn" => {
                 return self
                     .with_pipeline(host, args, |host, cmd, vars| host.capture(cmd, vars, true))
-                    .map(Value::Job)
+                    .map(Value::Job);
             }
             "++" => {
                 let mut result = String::new();
@@ -993,7 +989,7 @@ impl Language {
                     args,
                     head == "cancel",
                     host,
-                )?)))
+                )?)));
             }
             _ => (),
         }

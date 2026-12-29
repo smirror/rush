@@ -305,9 +305,11 @@ fn check_visits_unexecuted_branches_and_definitions() {
 fn job_actions_only_in_direct_language_positions() {
     for verb in ["await", "cancel"] {
         for prefix in ["", "try: ", "if ", "let r = "] {
-            assert!(language::editing_job(&format!("{prefix}{verb} job"))
-                .unwrap()
-                .starts_with(verb));
+            assert!(
+                language::editing_job(&format!("{prefix}{verb} job"))
+                    .unwrap()
+                    .starts_with(verb)
+            );
         }
         for line in [
             format!("./{verb} job"),

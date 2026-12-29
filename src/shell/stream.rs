@@ -1,6 +1,6 @@
 //! A stream owns its producer, which runs out of the terminal's process group.
 //! The interpreter drives the reader; backpressure is the kernel pipe's job.
-use super::{builtin, Inputs, Shell, INTERRUPTED};
+use super::{INTERRUPTED, Inputs, Shell, builtin};
 use crate::{
     language::{RecordMode, Records, Variables},
     parser,
@@ -9,7 +9,7 @@ use crate::{
 };
 use nix::{
     errno::Errno,
-    poll::{poll, PollFd, PollFlags},
+    poll::{PollFd, PollFlags, poll},
 };
 use std::{
     io::{self, BufRead, BufReader, PipeReader},

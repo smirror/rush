@@ -349,10 +349,11 @@ impl Stage {
         }
         // Global options only locate the verb. Do not infer reset's mode
         // until its own options, revision count and -- boundary agree.
-        if let [verb, tail @ ..] = args {
-            if verb == "reset" && !Self::reset_options(tail) {
-                return None;
-            }
+        if let [verb, tail @ ..] = args
+            && verb == "reset"
+            && !Self::reset_options(tail)
+        {
+            return None;
         }
         Some(args)
     }

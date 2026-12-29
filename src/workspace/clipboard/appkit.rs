@@ -1,6 +1,6 @@
 //! Load AppKit only for an explicit image request. Keep the framework loaded:
 //! Objective-C classes remain registered for the lifetime of the process.
-use nix::libc::{c_char, c_void, dlopen, dlsym, RTLD_LOCAL, RTLD_NOW};
+use nix::libc::{RTLD_LOCAL, RTLD_NOW, c_char, c_void, dlopen, dlsym};
 use std::{ffi::CStr, ptr::NonNull, sync::OnceLock};
 
 type Id = *mut c_void;

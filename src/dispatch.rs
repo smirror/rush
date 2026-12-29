@@ -130,7 +130,7 @@ pub fn action<'a>(
         ("image", _) => {
             return Err(
                 "usage: image NAME PATH | image NAME --base64 DATA | image NAME --clipboard".into(),
-            )
+            );
         }
         ("table", _) => return Err("usage: table NAME json|csv".into()),
         ("session", _) => return Err("usage: session save|restore PATH（直接指定）".into()),

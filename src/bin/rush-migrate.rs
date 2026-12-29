@@ -287,7 +287,7 @@ fn migrate(source: &str) -> Result<String, String> {
                 _ => {
                     return Err(
                         "1: オプションなしの sh / zsh 以外の shebang には対応していません".into(),
-                    )
+                    );
                 }
             };
             continue;
