@@ -20,7 +20,7 @@ impl ToggleCapture {
             || matches!(
                 head,
                 "let"
-                    | "try"
+                    | "try:"
                     | "if"
                     | "for"
                     | "fn"

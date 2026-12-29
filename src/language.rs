@@ -106,7 +106,7 @@ pub struct Variables {
 
 impl Variables {
     pub fn reject_function(&self, name: &str) -> Result<(), String> {
-        if self.functions.contains_key(name) || matches!(name, "await" | "cancel" | "try") {
+        if self.functions.contains_key(name) || matches!(name, "await" | "cancel" | "try:") {
             return Err(format!("{name}: この位置で関数や待機処理は使えません。外部コマンドはパスを明示してください"));
         }
         Ok(())
@@ -276,7 +276,7 @@ pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
             }
             expr
         }
-        "try" => return Some((rest, false)),
+        "try:" => return Some((rest, false)),
         "fn" => return None,
         _ => return Some((line, false)),
     };
@@ -344,9 +344,9 @@ fn parse<'a>(
         };
         let (head, rest) = word(line);
         let stmt = match head {
-            "try" => {
+            "try:" => {
                 if rest.is_empty()
-                    || matches!(word(rest).0, "let" | "if" | "fn" | "for" | "try" | "spawn")
+                    || matches!(word(rest).0, "let" | "if" | "fn" | "for" | "try:" | "spawn")
                 {
                     return Err(error());
                 }
@@ -398,6 +398,13 @@ fn parse<'a>(
                         }
                     }
                     _ if depth == 0 => {
+                        // A function must be callable both as a statement and as an expression.
+                        if matches!(
+                            name,
+                            "let" | "if" | "else" | "for" | "fn" | "spawn" | "await" | "cancel"
+                        ) {
+                            return Err(format!("{n} 行目: 予約語は関数名にできません: {name}"));
+                        }
                         let mut params = vec![];
                         for param in args.split_whitespace() {
                             if params.iter().any(|p| p == param) {

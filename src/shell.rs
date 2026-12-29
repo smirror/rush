@@ -339,8 +339,8 @@ impl Shell {
                 vars.reject_function(&first.program)?;
                 settings::expand(&self.settings.aliases, first);
                 vars.reject_function(&first.program)?;
-                if builtin_name(&first.program) {
-                    return Err("pin は外部コマンド専用です".into());
+                if plan.commands.iter().any(|cmd| builtin_name(&cmd.program)) {
+                    return Err("pin は全段が外部コマンドのパイプライン専用です".into());
                 }
                 Some(name)
             } else {

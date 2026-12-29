@@ -55,6 +55,34 @@ printf 'capture:%s' $t
     print('PASS function/alias/path dispatch and capture, unsupported forms do not run')
 
 
+def collisions(root):
+    for toolname in ['demo','try','cd','first','rm','readit','other']:
+        tool(root,toolname,'echo '+toolname+' >> wrong')
+    tool(root,'emit', 'echo local >> calls; printf "local:%s\\n" "$1"')
+    r=run(root,"fn try x {\nemit $x\n}\ntry 'demo'\nlet r = try 'demo'\nprintf %s $r.text()")
+    assert r.stdout==b'local:demo\n'*2 and (root/'calls').read_bytes()==b'local\nlocal\n',r
+    for name in ['await','cancel','spawn','let','for','if','else','fn']:
+        assert run(root,'fn '+name+' x {\nemit $x\n}').returncode==2
+    for pipe in ['printf x | cd','first | cd | cat','cd | first']:
+        r=run(root,'pin p '+pipe)
+        assert r.returncode and b'pin ' in r.stderr,r
+    rc=root/'.rushrc'
+    rc.write_text("path prepend .\nalias readit='cat <<< @rows'\n")
+    def check(fd,command,until):
+        assert 'リダイレクト' in command('reload')
+        assert 'リダイレクト' in command("alias other='cat <<< @rows'")
+        command("let opts = (printf '%s\\n' -f).lines()")
+        os.write(fd,b'rm -i ...$opts')
+        until('削除（確認動作は不明）'.encode())
+        os.write(fd,b'\x03')
+        until(b'\x1b[?2004l')
+        until(b'%> ')
+        assert 'alive' in command('echo alive')
+    session(str(root),check)
+    assert not (root/'wrong').exists()
+    print('PASS try name, pin all stages, dynamic flags and alias input rejection')
+
+
 def byte_input(root):
     data=bytes(range(256))*4096+b'\n'
     (root/'data').write_bytes(data)
@@ -140,19 +168,19 @@ printf '%s\0' $option pre$value "$value" > $path
 
 
 def failure(root):
-    definition="fn stop {\ntry sh -c 'exit 37'\ntouch missed\n}\n"
-    for action in ['stop','if stop {\ntrue\n} else {\ntouch missed\n}', 'for x in argv {\nstop\ntouch missed\n}', "try sh -c 'exit 37'"]:
+    definition="fn stop {\ntry: sh -c 'exit 37'\ntouch missed\n}\n"
+    for action in ['stop','if stop {\ntrue\n} else {\ntouch missed\n}', 'for x in argv {\nstop\ntouch missed\n}', "try: sh -c 'exit 37'"]:
         r=run(root,definition+action+'\ntouch missed',['a','b'])
         assert r.returncode==37 and b'try:' in r.stderr and not (root/'missed').exists(),r
     r=run(root,"let x = (printf bad).json()\ntouch missed")
     assert r.returncode==2 and b'JSON' in r.stderr and b'try:' not in r.stderr and not (root/'missed').exists(),r
-    r=run(root,'try false || true\ntry yes | head -n 1\nfalse && touch missed\necho ok')
+    r=run(root,'try: false || true\ntry: yes | head -n 1\nfalse && touch missed\necho ok')
     assert r.stdout==b'y\nok\n' and not (root/'missed').exists(),r
     def check(fd,command,until):
-        assert 'try:' in command('try false\n./missing')
+        assert 'try:' in command('try: false\n./missing')
         assert 'next' in command('echo next')
     session(str(root),check)
-    print('PASS try failure propagation, conversion errors and REPL recovery')
+    print('PASS try: failure propagation, conversion errors and REPL recovery')
 
 
 def stream(root):
@@ -202,7 +230,7 @@ printf 'second\r\nlast' ''')
         except ProcessLookupError:
             return
         raise AssertionError('producer not reaped')
-    r=run(root,'for x in stream lines block {\ntry false\n}\ntouch missed')
+    r=run(root,'for x in stream lines block {\ntry: false\n}\ntouch missed')
     assert r.returncode==1 and not (root/'missed').exists(),r
     reaped()
     def check(fd,command,until):
@@ -251,6 +279,6 @@ exec /bin/cat "$@"''')
 
 
 if __name__=='__main__':
-    for test in [dispatch,byte_input,spread,compose,failure,stream,workflow]:
+    for test in [dispatch,collisions,byte_input,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

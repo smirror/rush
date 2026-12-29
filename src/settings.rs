@@ -33,7 +33,7 @@ fn simple(text: &str) -> Result<Command, String> {
     let Ok([cmd]) = <[_; 1]>::try_from(plan.commands) else {
         return Err("設定にパイプは使えません".into());
     };
-    if plan.background || !cmd.redirects.is_empty() {
+    if plan.background || cmd.bytes.is_some() || !cmd.redirects.is_empty() {
         return Err("設定に & やリダイレクトは使えません".into());
     }
     Ok(cmd)

@@ -120,7 +120,10 @@ impl Stage {
         }
         // 展開結果やオペランド後のオプションは OS によって解釈が変わる。
         if targets.iter().any(|s| {
-            s.starts_with(['$', '@']) || s.contains(['*', '?']) || (s.starts_with('-') && s != "-")
+            s.starts_with(['$', '@'])
+                || s.starts_with("...$")
+                || s.contains(['*', '?'])
+                || (s.starts_with('-') && s != "-")
         }) {
             return UNKNOWN;
         }
