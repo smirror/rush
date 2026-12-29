@@ -273,6 +273,7 @@ fn waits_only_when_requested_and_keeps_bytes_until_conversion() {
     assert!(Variables::default().bytes("missing").is_err());
     let mut script = Language::default();
     script.set_argv(vec![]);
+    assert_eq!(script.bindings().count(), 0);
     script
         .eval(
             "for x in argv {\nshow $missing\n}",

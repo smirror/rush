@@ -249,6 +249,9 @@ impl Shell {
             if let Some(live) = rl.helper_mut() {
                 live.configure(&self.settings);
                 live.line_offset = source.lines().count();
+                live.refresh(language, &self.workspace, &self.timeline, |id| {
+                    self.captures.contains_key(&id)
+                });
                 let handler = crate::live::ToggleCapture {
                     aliases: self.settings.aliases.clone(),
                     functions: language.function_names().cloned().collect(),

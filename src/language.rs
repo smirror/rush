@@ -424,6 +424,13 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
     walk(&body, pipeline)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Result,
+    Bytes,
+    Job(usize),
+}
+
 #[derive(Default)]
 pub struct Language {
     vars: Variables,
@@ -431,6 +438,21 @@ pub struct Language {
 }
 
 impl Language {
+    // Only top-level metadata crosses into the line editor, never values.
+    pub fn bindings(&self) -> impl Iterator<Item = (&String, Binding)> {
+        self.vars.globals.iter().filter_map(|(name, value)| {
+            Some((
+                name,
+                match value {
+                    Value::Output(_) => Binding::Result,
+                    Value::Bytes(_) => Binding::Bytes,
+                    Value::Job(id) => Binding::Job(*id),
+                    Value::Data(_) => return None,
+                },
+            ))
+        })
+    }
+
     pub fn function_names(&self) -> impl Iterator<Item = &String> {
         self.functions.keys()
     }

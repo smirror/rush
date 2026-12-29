@@ -35,6 +35,38 @@ def toggle(home):
     print('PASS: Alt-L toggle, history, stdin, redirect order, unsupported chains')
 
 
+def typed(home):
+    root = Path(home)
+    for name in ['record_collision', 'job_collision', '9file', 'unknown.text', 'r.duration']:
+        (root/name).touch()
+
+    def check(fd, command, until):
+        def edit(line, expected, suffix=''):
+            # Redraw after a no-match bell; incremental echo can split the token.
+            os.write(fd, (line + ('\x0c' if line.endswith('Z') else '')).encode())
+            data = until(expected.encode())
+            assert b'PRIVATE-BODY' not in data
+            return command(suffix)
+        command('true')
+        assert 'true' in edit('flow \t','flow 1')
+        command("pin records printf '[1,2]'")
+        assert 'value' in edit('echo one\ntable rec\t','table records',' json')
+        command('unpin records')
+        edit('table rec\tZ','table recZ')
+        command('let job = spawn printf PRIVATE-BODY')
+        edit('let r = await jo\t','await job')
+        edit('await jo\tZ','await joZ')
+        edit('let n = r.dur\t','let n = r.duration')
+        edit('let t = r.tex\t','let t = r.text()')
+        assert 'PRIVATE-BODY' in command('echo $t')
+        edit('let x = unknown.tex\tZ','let x = unknown.texZ')
+        edit("let x = 'r.tex\tZ", "let x = 'r.texZ", "'")
+        command("let r = 'not output'")
+        edit('let x = r.dur\tZ','let x = r.durZ')
+    session(home, check)
+    print('PASS: typed Tab uses names only, handles collisions, removal, wait and reassignment')
+
+
 def static_check(home):
     root = Path(home)
     source = root/'report.rush'
@@ -67,6 +99,8 @@ def static_check(home):
 
 
 if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='rush-typed-') as home:
+        typed(home)
     with tempfile.TemporaryDirectory(prefix='rush-check-') as home:
         static_check(home)
     with tempfile.TemporaryDirectory(prefix='rush-automation-') as home:

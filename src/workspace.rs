@@ -24,6 +24,10 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.pins.keys()
+    }
+
     pub fn get(&self, name: &str) -> Option<&[u8]> {
         self.pins.get(name).map(Vec::as_slice)
     }

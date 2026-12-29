@@ -28,6 +28,10 @@ pub enum Destination {
 }
 
 impl Timeline {
+    pub fn numbers(&self) -> impl Iterator<Item = String> + '_ {
+        self.entries.iter().rev().map(|e| e.id.to_string())
+    }
+
     pub fn begin(
         &mut self,
         plan: &Pipeline,

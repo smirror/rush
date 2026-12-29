@@ -15,12 +15,14 @@ const LIMIT: &str = "上限超過のため省略";
 mod color;
 mod definitions;
 mod toggle;
+mod typed;
 use definitions::{Stream, COMMANDS};
 pub(crate) use toggle::ToggleCapture;
 const MODES: &[&str] = &["600", "644", "700", "755"];
 const PATH: &[&str] = &["./"];
 
 pub struct Live {
+    typed: typed::Candidates,
     pub line_offset: usize,
     budget: Duration,
     path: Option<String>,
@@ -32,6 +34,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Self {
+            typed: Default::default(),
             line_offset: 0,
             budget: Duration::from_millis(5),
             path: None,
@@ -168,10 +171,16 @@ impl Completer for Live {
         // Rustyline passes the entire buffer and expects an absolute byte
         // offset back. Only the current statement determines Tab candidates.
         let current = line[..pos].rsplit('\n').next().unwrap_or_default();
+        if let Some(result) = self.typed.statement(current, pos) {
+            return Ok(result);
+        }
         let Ok(Some(mut edit)) = self.scan(current, true, start) else {
             return Ok((pos, vec![]));
         };
         edit.stage.expand(&self.aliases);
+        if let Some(result) = self.typed.argument(&edit, pos) {
+            return Ok(result);
+        }
         let choices = if edit.redirect.is_some() {
             PATH
         } else {
