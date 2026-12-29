@@ -110,6 +110,24 @@ impl Variables {
         })
     }
 
+    pub fn spread(&self, path: &str) -> Result<Vec<String>, String> {
+        let Value::Data(Json::Array(items)) = self.get(path)? else {
+            return Err("...$ には配列が必要です".into());
+        };
+        if items.is_empty() {
+            return Err("空配列は展開できません（入力待ち防止）".into());
+        }
+        items
+            .into_iter()
+            .map(|v| match v {
+                Json::String(s) if s.contains('\0') => Err("引数に NUL は使えません".into()),
+                Json::String(s) => Ok(s),
+                Json::Object(_) | Json::Array(_) => Err("配列要素には単一の値が必要です".into()),
+                item => Ok(item.to_string()),
+            })
+            .collect()
+    }
+
     pub fn bytes(&self, path: &str) -> Result<Vec<u8>, String> {
         match self.get(path)? {
             Value::Bytes(bytes) => Ok(bytes),

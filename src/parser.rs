@@ -50,7 +50,16 @@ impl Pipeline<Word> {
     pub fn resolve(
         self,
         files: bool,
+        expand: impl FnMut(String) -> Result<String, String>,
+    ) -> Result<Pipeline, String> {
+        self.resolve_with(files, expand, |name| Ok(vec![format!("...${name}")]))
+    }
+
+    pub fn resolve_with(
+        self,
+        files: bool,
         mut expand: impl FnMut(String) -> Result<String, String>,
+        spread: impl Fn(&str) -> Result<Vec<String>, String>,
     ) -> Result<Pipeline, String> {
         let mut resolve = |w: Word| {
             if w.literal {
@@ -66,14 +75,17 @@ impl Pipeline<Word> {
                 && matches!(&cmd.args[..], [_, flag] if !flag.literal && flag.value=="--clipboard");
             let session_request = !cmd.program.literal
                 && cmd.program.value == "session"
-                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']))));
+                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']) && !path.value.starts_with("...$"))));
             let program = resolve(cmd.program)?;
             if program.is_empty() {
                 return Err("コマンド名が空です".into());
             }
             let mut args = Vec::new();
             for arg in cmd.args {
-                if files
+                if !arg.literal && arg.value.starts_with("...$") {
+                    // Already values: no second pass through glob, pin or variable expansion.
+                    args.extend(spread(&arg.value[4..])?);
+                } else if files
                     && !arg.literal
                     && arg.value.contains(['*', '?'])
                     && !arg.value.starts_with(['$', '@'])
@@ -226,6 +238,9 @@ fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseErro
         _ => (),
     }
     let path = word(input)?;
+    if !path.literal && path.value.starts_with("...$") {
+        return Err(ParseError::Invalid("配列展開は引数専用です"));
+    }
     if path.value.is_empty() {
         return Err(ParseError::Invalid("ファイル名が空です"));
     }
@@ -344,6 +359,9 @@ pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
                 if command.program.value.is_empty() {
                     if arg.value.is_empty() {
                         return Err(Invalid("コマンド名が空です"));
+                    }
+                    if !arg.literal && arg.value.starts_with("...$") {
+                        return Err(Invalid("配列展開は引数専用です"));
                     }
                     command.program = arg;
                 } else {

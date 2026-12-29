@@ -100,7 +100,28 @@ head -c 1 <<< $r.stdout
     print('PASS byte input: reuse, size, empty, conflicts, Ctrl-C, child and FD cleanup')
 
 
+def spread(root):
+    tool(root,'args',r'''echo once >> count
+printf '%s\0' "$@"''')
+    items=['two words','','\n','-x','*','@bad','>','...$argv','猫']
+    raw=b''.join(s.encode()+b'\0' for s in items)
+    (root/'names').write_bytes(raw)
+    for name in ['argv','files']:
+        out=run(root,"let files = (cat names).paths0()\nargs before ...$"+name+" after",items)
+        assert out.stdout==b'before\0'+raw+b'after\0',out
+    for source in ['args ...$argv',"let a = (printf '[{}]').json()\nargs ...$a","let s = 'text'\nargs ...$s",'args > ...$argv']:
+        out=run(root,source)
+        assert out.returncode and not out.stdout,(source,out.returncode)
+    (root/'big').write_bytes(b'x'*4000000)
+    out=run(root,'let a = (cat big).lines()\nargs ...$a')
+    assert out.returncode and b'os error 7' in out.stderr,out.stderr[:100]
+    assert (root/'count').read_bytes()==b'once\nonce\n'
+    out=run(root,"printf %s '...$argv'")
+    assert out.stdout==b'...$argv'
+    print('PASS spread: argv and paths, boundary, empty, types and OS limit')
+
+
 if __name__=='__main__':
-    for test in [dispatch,byte_input]:
+    for test in [dispatch,byte_input,spread]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

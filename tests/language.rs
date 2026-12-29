@@ -271,6 +271,7 @@ fn definitions_persist_across_inputs_and_errors_restore_local_bindings() {
 #[test]
 fn waits_only_when_requested_and_keeps_bytes_until_conversion() {
     assert!(Variables::default().bytes("missing").is_err());
+    assert!(Variables::default().spread("missing").is_err());
     let mut script = Language::default();
     script.set_argv(vec![]);
     assert_eq!(script.bindings().count(), 0);

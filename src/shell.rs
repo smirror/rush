@@ -547,39 +547,43 @@ impl Shell {
         vars: &Variables,
     ) -> Result<(Pipeline, Inputs), String> {
         let mut inputs = Vec::new();
-        let mut resolved = plan.resolve(true, |word| {
-            if let Some(name) = word.strip_prefix("$env.") {
-                return self
-                    .settings
-                    .env
+        let mut resolved = plan.resolve_with(
+            true,
+            |word| {
+                if let Some(name) = word.strip_prefix("$env.") {
+                    return self
+                        .settings
+                        .env
+                        .get(name)
+                        .ok_or_else(|| format!("未定義の環境変数: {name:?}"));
+                }
+                if let Some(name) = word.strip_prefix('$') {
+                    return vars.expand(name);
+                }
+                let Some(key) = word.strip_prefix('@') else {
+                    return Ok(word);
+                };
+                let name = key.strip_prefix("file:").unwrap_or(key);
+                let data = self
+                    .workspace
                     .get(name)
-                    .ok_or_else(|| format!("未定義の環境変数: {name:?}"));
-            }
-            if let Some(name) = word.strip_prefix('$') {
-                return vars.expand(name);
-            }
-            let Some(key) = word.strip_prefix('@') else {
-                return Ok(word);
-            };
-            let name = key.strip_prefix("file:").unwrap_or(key);
-            let data = self
-                .workspace
-                .get(name)
-                .ok_or_else(|| format!("unknown pin: {name}"))?;
-            if name == key {
-                return String::from_utf8(data.to_vec())
-                    .map_err(|_| "バイナリには @file:NAME を使ってください".to_owned());
-            }
-            let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-            file.write_all(data).map_err(|e| e.to_string())?;
-            let path = file
-                .path()
-                .to_str()
-                .ok_or("一時ファイル名が UTF-8 ではありません")?
-                .to_owned();
-            inputs.push(file.into_temp_path());
-            Ok(path)
-        })?;
+                    .ok_or_else(|| format!("unknown pin: {name}"))?;
+                if name == key {
+                    return String::from_utf8(data.to_vec())
+                        .map_err(|_| "バイナリには @file:NAME を使ってください".to_owned());
+                }
+                let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+                file.write_all(data).map_err(|e| e.to_string())?;
+                let path = file
+                    .path()
+                    .to_str()
+                    .ok_or("一時ファイル名が UTF-8 ではありません")?
+                    .to_owned();
+                inputs.push(file.into_temp_path());
+                Ok(path)
+            },
+            |name| vars.spread(name),
+        )?;
         for cmd in &mut resolved.commands {
             use crate::parser::ByteInput;
             if let Some(ByteInput::Name(token)) = &cmd.bytes {
