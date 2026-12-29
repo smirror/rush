@@ -1,6 +1,6 @@
 # rush のスクリプト言語
 
-[設計方針](design.md) · [実行例と回帰テスト](../tests/language.rs)
+[ドキュメント一覧](README.md) · [設計方針](design.md) · [実行例と回帰テスト](../tests/language.rs)
 
 対話で試したコマンドをそのまま `let` の右辺に書くと、出力を変数に保存できます。次の例を `files.rush` に保存し、`rush files.rush`（開発中は `cargo run --bin rush -- files.rush`）で実行します。
 

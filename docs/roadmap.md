@@ -1,18 +1,18 @@
 # rush ロードマップ
 
-[README](../README.md) · [設計方針](design.md)
+[ドキュメント一覧](README.md) · [設計方針](design.md) · [検証記録](reports/README.md)
 
 ## 次回のリファクタリング
 
-- [ ] macOS の既定起動を安定して 4 ms 以下にする。今回の公開判定からは外し、[統合時の未達と試行ごとの記録](release-verification.md)を残した。起動経路を見直し、release ビルド後に `env -u RUSH_NO_PREVIEW python3 -B tools/bench_gate.py --raw 新規ファイル.tsv` で同条件の61回×3セットと全183回の中央値を再判定する。IQR・p95・初字・外部起動・編集・補完も比較する。
+- [ ] macOS の既定起動を安定して 4 ms 以下にする。[統合時の測定](reports/release-verification.md)は未達。起動経路を見直し、[測定手順](distribution.md#起動速度の測定)に沿って、61 回 × 3 セットの各中央値と全 183 回の中央値を再判定する。IQR・p95・初字・外部起動・編集・補完も比較する。
 
 ## 現在地
 
-[Issue #19](https://github.com/smirror/rush/issues/19)：[関数化と再利用](composition.md)（関数の捕捉、バイト入力、配列展開、文字列連結、失敗伝播、逐次反復）。[検証結果](composition-verification.md)
+[Issue #19](https://github.com/smirror/rush/issues/19)：[関数化と再利用](composition.md)（関数の捕捉、バイト入力、配列展開、文字列連結、失敗伝播、逐次反復）。[検証結果](reports/composition-verification.md)
 
-[Issue #18](https://github.com/smirror/rush/issues/18)：[対話から引数付きスクリプトへ](automation.md)（実行結果の再利用、argv、Alt+L、各段の終了理由、非実行検査、NUL 区切り、型別補完）。[検証結果](automation-verification.md)
+[Issue #18](https://github.com/smirror/rush/issues/18)：[対話から引数付きスクリプトへ](automation.md)（実行結果の再利用、argv、Alt+L、各段の終了理由、非実行検査、NUL 区切り、型別補完）。[検証結果](reports/automation-verification.md)
 
-Phase 8〜10 の実装は [操作ガイド](interactive.md)、[検証と未達項目](interactive-verification.md)、[性能測定](interactive-performance.md) を参照。起動 4 ms は判定条件であり、改善率だけでは達成としない。
+Phase 8〜10 の実装は [操作ガイド](interactive.md)、[検証と未達項目](reports/interactive-verification.md)、[性能測定](reports/interactive-performance.md) を参照。起動 4 ms は判定条件であり、改善率だけでは達成としない。
 
 - Phase 8：`d932772` AppKit 遅延読み込み、`329fe20` 大量ファイル補完、`10627a7` 危険操作と型の診断。
 - Phase 9：`67a87ed` 履歴検索とあいまい補完、`f1ddc9c` Git・移動履歴、`f0ca592` 複数行と構文強調、`6bca362` 設定再読込。
@@ -20,7 +20,7 @@ Phase 8〜10 の実装は [操作ガイド](interactive.md)、[検証と未達�
 
 ## Phase 0〜7 の記録
 
-Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力・移行機能を実装した。macOS と Linux（aarch64 コンテナ）で動作を確認した。全 CLI や端末を網羅するものではない。以下は macOS での完了条件と検証方法。テストは [README の手順](../README.md) で実行できる。[Phase 0〜4 の検証記録](verification.md)と [Phase 5〜7 の検証記録](daily-verification.md)を参照。
+Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力・移行機能を実装した。macOS と Linux（aarch64 コンテナ）で動作を確認した。全 CLI や端末を網羅するものではない。以下は macOS での完了条件と検証方法。テストは [README の手順](../README.md) で実行できる。[Phase 0〜4 の検証記録](reports/verification.md)と [Phase 5〜7 の検証記録](reports/daily-verification.md)を参照。
 
 ### Phase 0 — 対話の基準点（`3cd8eef`）
 
@@ -35,7 +35,7 @@ Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力�
 - [x] `6c4d71f`、`06e09fd` で前面の端末を読む処理と、接続待ちになる FIFO の非同期実行を修正。単独および 3 段の停止・入力再開、FIFO での `&`、`spawn`、中断を検証。
 - [x] `eeb1083` で対話中の `wait` を Ctrl+C で中断し、ジョブとセッションを維持。前面・バックグラウンド・標準入力が端末でない場合の親シェルの操作を PTY で確認。
 - [x] `ee84c05` でスクリプトと同期実行する子のグループを統一。親が rush / Bash の PTY で停止・再開・割り込み・回収と、停止中に次の文が動かないことを確認。
-- [x] 起動、入力、外部コマンド実行の[基準値](performance.md)を記録。
+- [x] 起動、入力、外部コマンド実行の[基準値](reports/performance.md)を記録。
 
 ### Phase 2 — 入力中の説明（`6292db4`）
 
@@ -52,7 +52,7 @@ Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力�
 
 - [x] [ワークスペース](workspace.md) で結果を名前付きで保持し、比較、引数・一時ファイルとして再利用。短絡した分岐では展開せず、同一行で直前に固定した結果も使える。
 - [x] [workspace_pty.py](../tests/workspace_pty.py) でスクロールバックを消す制御列がないこと、PNG の貼り付けとファイル入力の一致を確認。`xterm-kitty` 条件では画像命令、`xterm-256color` 条件では寸法とバイト数を確認。この段階では端末エミュレーターの画素描画は未検証。Phase 7 で別途確認した。
-- [x] [性能比較](performance.md) にリリースビルド、プレビュー有無と Bash の値を記録。入力応答の退行も含めて評価。
+- [x] [性能比較](reports/performance.md) にリリースビルド、プレビュー有無と Bash の値を記録。入力応答の退行も含めて評価。
 
 ### 独立ツール — sh からの移行（`a241ebf`）
 
@@ -65,12 +65,12 @@ Phase 0〜4 の初期実装に続き、Phase 5〜7 の日常操作・入出力�
 ### Phase 6 — 入力支援と応答時間
 
 - [x] `0e36aaa`、`6a3148b`：[作用と型の説明](live.md)、履歴候補と成功・失敗プロンプト。未確定時の非実行と候補の採用・取消を確認。
-- [x] `df13e70`、`9af5b5c`、`ad8ed93`：[変更前・変更後の測定](daily-performance.md)、長い行の処理と macOS での単独コマンド起動を改善。
+- [x] `df13e70`、`9af5b5c`、`ad8ed93`：[変更前・変更後の測定](reports/daily-performance.md)、長い行の処理と macOS での単独コマンド起動を改善。
 
 ### Phase 7 — 比較表示、画像、移行、Linux
 
 - [x] `917550f`：[結果の並列表示・PNG 取り込み](workspace.md)。専用ペーストボードとファイル・Base64 を比較し、iTerm2 と Apple Terminal で実際の表示を確認。
 - [x] `bbde884`：[sh 移行](migration.md)に空白区切りの転送と条件演算子を追加。変換前後のファイルも照合。
 - [x] `8fa4801` で Bash 5 の制御文字処理を修正。`d985351` を Linux aarch64 でビルドし、Rust 47 件と PTY 5 本、debug / release のスクリプト実行を確認した。
-- [x] `2a826de`・`2ad40c2`：クリップボードの明示指定と補完のマウント判定を修正。[再検証](daily-verification.md)で macOS 51 件、Linux 50 件、両 OS で各 PTY 5 本に合格。
+- [x] `2a826de`・`2ad40c2`：クリップボードの明示指定と補完のマウント判定を修正。[再検証](reports/daily-verification.md)で macOS 51 件、Linux 50 件、両 OS で各 PTY 5 本に合格。
 - [x] `36c169c`：[削除の確認指定](live.md)の優先順位を修正。最終検証は macOS 52 件、Linux 51 件、両 OS で各 PTY 5 本に合格。

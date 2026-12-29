@@ -2,9 +2,11 @@
 
 Rust 製の対話型 Unix シェル。普段はコマンドを書くだけ。繰り返しや分岐が必要になったら、試したパイプラインをそのまま `let` の右辺に置ける。
 
+[ドキュメント一覧](docs/README.md) · [検証と配布](docs/distribution.md) · [ロードマップ](docs/roadmap.md)
+
 ## 起動する
 
-Rust の stable ツールチェーンと Cargo を使用する。[Phase 8〜10 の検証記録](docs/interactive-verification.md)に環境と確認範囲を記載した。リポジトリのルートから起動する。
+Rust の stable ツールチェーンと Cargo を使い、リポジトリのルートから起動する。
 
 ```sh
 cargo run
@@ -28,9 +30,9 @@ if result.status == 0 {
 
 ## 試したコマンドを自動化する
 
-[引数付きスクリプトの例](docs/automation.md)では `rush --check report.rush` で実行せず検査し、`rush report.rush 'June sales.json'` で入力を1回だけ取得して表と反復で使う。対話では Alt+L で入力を `let r =` に切り替え、確定後に `pin-from rows r.stdout` で再実行せず固定できる。[検証結果と性能比較](docs/automation-verification.md)
+[引数付きスクリプトの例](docs/automation.md)では `rush --check report.rush` で実行せず検査し、`rush report.rush 'June sales.json'` で入力を1回だけ取得して表と反復で使う。対話では Alt+L で入力を `let r =` に切り替え、確定後に `pin-from rows r.stdout` で再実行せず固定できる。[検証結果と性能比較](docs/reports/automation-verification.md)
 
-[関数とパイプを組み合わせる](docs/composition.md)：配列引数 `...$files`、連結 `++`、関数の結果捕捉、バイト入力 `<<<`、失敗時に止める `try:`、逐次反復 `stream` の使い方。[変更前後の比較](docs/composition-verification.md)
+[関数とパイプを組み合わせる](docs/composition.md)：配列引数 `...$files`、連結 `++`、関数の結果捕捉、バイト入力 `<<<`、失敗時に止める `try:`、逐次反復 `stream` の使い方。[変更前後の比較](docs/reports/composition-verification.md)
 
 複数文の関数も捕捉でき、パイプの任意の段に置ける。`return 23` はその関数から終了コード23で戻る。バイナリの反復には `stream bytes0`、大きな出力の逐次処理には `stream chunks` を使う。[関数の終了状態とバイト列の例](docs/composition.md#関数からの復帰とパイプ接続)
 
@@ -69,9 +71,9 @@ POSIX 互換モードはない。既存スクリプトは `sh script.sh` や `ba
 
 ## 開発
 
-[両OSの検査と配布手順](docs/distribution.md) / [起動測定と検証ノート](docs/release-verification.md)。ロック済み依存を準備して `python3 -B tools/regression.py` を実行すると、Cargo 検査、ビルド、集計結果照合、全 PTY 試験を順に行う。
+[両OSの検査と配布手順](docs/distribution.md) / [起動測定と検証ノート](docs/reports/release-verification.md)。ロック済み依存を準備して `python3 -B tools/regression.py` を実行すると、Cargo 検査、ビルド、集計結果照合、全 PTY 試験を順に行う。
 
-[設計方針](docs/design.md) · [ロードマップと検証結果](docs/roadmap.md) · [対話性能の測定](docs/interactive-performance.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
+[設計方針](docs/design.md) · [検証記録と性能比較](docs/reports/README.md) · [初期実装の参考](https://github.com/ytakano/rust_zero)
 
 ```sh
 cargo fmt --all --check

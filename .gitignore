@@ -41,6 +41,9 @@ no_llvm_build
 # Created by default with `src/ci/docker/run.sh`
 /obj/
 
+## Local benchmark samples (keep summaries in Markdown)
+/docs/**/*.tsv
+
 ## Temporary files
 *~
 \#*

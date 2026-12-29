@@ -1,6 +1,6 @@
 # 試した処理を関数にして組み合わせる
 
-[README](../README.md) · [スクリプト言語](language.md) · [検証記録](composition-verification.md)
+[ドキュメント一覧](README.md) · [スクリプト言語](language.md) · [検証記録](reports/composition-verification.md)
 
 ## 同じ集計結果を二通りに使う
 

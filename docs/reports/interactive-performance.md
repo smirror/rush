@@ -1,5 +1,7 @@
 # Phase 8〜10 の対話性能
 
+[検証記録一覧](README.md) · [機能の検証](interactive-verification.md) · [対話操作](../interactive.md)
+
 macOS arm64。`cargo build --offline --release --bins` 後に [前回と同じ PTY 測定](daily-performance.md) を行う。`env -u RUSH_NO_PREVIEW python3 -B tools/bench.py` と `RUSH_NO_PREVIEW=1 python3 -B tools/bench.py`。各条件で 1 回予熱、15 回の中央値（四分位範囲）、単位は ms。起動は `forkpty` の直前からプロンプト受信までで OS の負荷も含む。
 
 | 版・条件 | 起動 | 初字 | 外部 | 編集512 |

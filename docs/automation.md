@@ -1,6 +1,6 @@
 # 試したコマンドをスクリプトにする
 
-[README](../README.md) · [言語](language.md) · [実行結果の表示](interactive.md) · [検証記録](automation-verification.md)
+[ドキュメント一覧](README.md) · [スクリプト言語](language.md) · [実行結果の表示](interactive.md#実行結果を調べる) · [検証記録](reports/automation-verification.md)
 
 ## 一度取得した結果を表とループで使う
 

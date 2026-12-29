@@ -1,5 +1,7 @@
 # Phase 5〜7 の対話性能
 
+[検証記録一覧](README.md) · [機能の検証](daily-verification.md) · [次の測定](interactive-performance.md)
+
 macOS arm64、rustc 1.99.1。`cargo build --offline --release --bins` の後に `env -u RUSH_NO_PREVIEW python3 -B tools/bench.py` と `RUSH_NO_PREVIEW=1 python3 -B tools/bench.py` を実行。各回は隔離した HOME と 80×24 PTY を使い、rush と設定を読まない `/bin/bash` を交互に起動。各 1 回の予熱後、15 回の中央値（括弧内は四分位範囲、いずれも ms）を記録する。
 
 - 起動：forkpty 直前からプロンプトまで。初字：`/` の送信からエディタによる表示まで。

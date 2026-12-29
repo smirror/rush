@@ -1,9 +1,11 @@
-# Issue #18 の検証記録
+# Issue #18 の検証記録：スクリプト化
+
+[検証記録一覧](README.md) · [自動化の例](../automation.md) · [スクリプト言語](../language.md)
 
 ## 監査後の修正（7671de8）
 
-- `d71a141`：`true && echo ok &` はファイル検査だけが拒否し、`if await {` は引数のない `await` と違って検査を通ることを再現。[編集中の説明](../src/live.rs)は簡易解析でエラーがない場合も行の検査を行い、[検査器](../src/language.rs)は通常文と条件で同じコマンド規則を使用する。`tests/automation_pty.py::static_check` で `&&` / `||` と `&`、`await` / `cancel` の通常文・条件、引数過多、代入を含む不正8例について、ファイルの検査結果から取得した行番号と理由に編集時の表示が一致。正常5例の受理も確認。
-- `7671de8`：2件目の固定失敗時に1件目の表を再表示し、表だけが失敗した場合にも2件目の反復を行い、いずれも終了0となる旧例を再現。[ガイド](automation.md)の固定・表示の双方に `|| exit 1` を追加した。`tests/automation.rs` は `include_str!` でこの例自体を取り出す。3入力の正常時は各値を2回ずつ表示。2件目を正しい JSON のまま4 MiB超または256 KiB超にすると該当するエラーで終了1。先頭の値は表と反復の計2回だけ、2件目と3件目の値は一切表示されなかった。
+- `d71a141`：`true && echo ok &` はファイル検査だけが拒否し、`if await {` は引数のない `await` と違って検査を通ることを再現。[編集中の説明](../../src/live.rs)は簡易解析でエラーがない場合も行の検査を行い、[検査器](../../src/language.rs)は通常文と条件で同じコマンド規則を使用する。`tests/automation_pty.py::static_check` で `&&` / `||` と `&`、`await` / `cancel` の通常文・条件、引数過多、代入を含む不正8例について、ファイルの検査結果から取得した行番号と理由に編集時の表示が一致。正常5例の受理も確認。
+- `7671de8`：2件目の固定失敗時に1件目の表を再表示し、表だけが失敗した場合にも2件目の反復を行い、いずれも終了0となる旧例を再現。[ガイド](../automation.md)の固定・表示の双方に `|| exit 1` を追加した。`tests/automation.rs` は `include_str!` でこの例自体を取り出す。3入力の正常時は各値を2回ずつ表示。2件目を正しい JSON のまま4 MiB超または256 KiB超にすると該当するエラーで終了1。先頭の値は表と反復の計2回だけ、2件目と3件目の値は一切表示されなかった。
 - 下記と同じ環境・手順で macOS の fmt/check/Clippy、Rust **76件**（35+4+7+13+9+8）、Linux Rust **75件**（34+4+7+13+9+8）、両 OS の全8 PTY と debug/release ビルド、ガイド例の検査・実行に合格。Linux の隔離領域にテスト用の `docs/automation.md` もコピーした。コンテナ・一時領域消失と Docker 停止を確認。
 
 ## 性能比較（基準 8a57ff4）
@@ -25,7 +27,7 @@ Issue 作成時に同版の一時 HOME で確認：`let r = printf '[1,2]'` → 
 
 ## 実装と検証（b4e7d23）
 
-[自動化の統合テスト](../tests/automation.rs)、[疑似端末](../tests/automation_pty.py)、[言語試験](../tests/language.rs)で以下を確認した。
+[自動化の統合テスト](../../tests/automation.rs)、[疑似端末](../../tests/automation_pty.py)、[言語試験](../../tests/language.rs)で以下を確認した。
 
 1. `b4d3251`：同期と `await` で取得コマンドの起動印は各1回。終了17、stdout と stderr の NUL・非 UTF-8・末尾改行が固定後も一致。17件目、4 MiB＋1バイト、誤った型を拒否し既存データ保持。
 2. `03bd88b`：10引数の順序・境界と0件、同一スクリプトに June と July の入力を別々に渡し各1回取得、各値が表と反復の両方に出現。最初の試験では取得回数計測用 PATH に printf がなく、試験用ディレクトリの後にシステムの PATH を加えて修正。`parity` は同一のパイプを対話とファイルで実行し、引数の NUL 区切り記録・起動印1回・JSON 本文・表・反復・終了0を比較。
@@ -33,10 +35,10 @@ Issue 作成時に同版の一時 HOME で確認：`let r = printf '[1,2]'` → 
 4. `d44844e`：`false | cat` は順に1・0で全体0。後段先行、未回収、通常終了143と SIGTERM の区別、`yes | head` と短絡、既存の前面・停止・待機試験を確認。
 5. `23fdcf7`：先行行の marker を作らず2行目と理由が編集時・`--check` で一致。不正な式・転送・名前、関数本体、分岐を検査。未定義名や glob、FIFO、read は実行せず未判定。Ctrl+C 後のプロンプトを再描画と区別するため試験では編集終了を待つ。
 6. `229b233`：隔離 Git の6件（空白、改行、`-e`、`*`、`@`、猫）を引数から NUL 区切りに戻して完全一致。空出力は0件、非 UTF-8 は先行要素の反復前に拒否、同じデータは通常パイプで一致。
-7. `cac302b`・`b4e7d23`：[型別補完](../src/live/typed.rs)の単体試験と PTY で、固定名・記録番号・未回収変数・結果フィールド、ファイル名との衝突、削除・回収・再代入後、未知型、引用と複数行を確認。本文を候補に含めない。候補なしのベルで分かれる表示は再描画して照合。括弧内のコマンド引数には式を閉じる `)` を補わない。
+7. `cac302b`・`b4e7d23`：[型別補完](../../src/live/typed.rs)の単体試験と PTY で、固定名・記録番号・未回収変数・結果フィールド、ファイル名との衝突、削除・回収・再代入後、未知型、引用と複数行を確認。本文を候補に含めない。候補なしのベルで分かれる表示は再描画して照合。括弧内のコマンド引数には式を閉じる `)` を補わない。
 
 ## 環境と再現手順
 
-`cargo fmt --all --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D warnings` が macOS で合格。`cargo build --bins`、`cargo test`、`cargo build --release --bins` と README の全 `tests/*_pty.py` は両 OS で合格。Cargo のビルド・検査・試験には `--offline --locked` を指定。Rust は macOS 75 件（35+4+6+13+9+8）、Linux 74 件（34+4+6+13+9+8）。専用ボードの子プロセス内テストは二重計上しない。PTY は各8本、実端末の画素の再検査ではない。macOS は[ガイド](automation.md)から JSON とスクリプトを抽出して debug / release で検査・実行し、いずれも A B と猫が各2回出た。
+`cargo fmt --all --check`、`cargo check --all-targets`、`cargo clippy --all-targets -- -D warnings` が macOS で合格。`cargo build --bins`、`cargo test`、`cargo build --release --bins` と README の全 `tests/*_pty.py` は両 OS で合格。Cargo のビルド・検査・試験には `--offline --locked` を指定。Rust は macOS 75 件（35+4+6+13+9+8）、Linux 74 件（34+4+6+13+9+8）。専用ボードの子プロセス内テストは二重計上しない。PTY は各8本、実端末の画素の再検査ではない。macOS は[ガイド](../automation.md)から JSON とスクリプトを抽出して debug / release で検査・実行し、いずれも A B と猫が各2回出た。
 
 Linux 7.0.14-linuxkit aarch64、Rust 1.100.1。ローカル `rust:bookworm`（digest `sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d`）、`--network none --pull=never --rm`。Cargo.lock のハッシュを照合したキャッシュとソース・試験のみを一時領域から読み取り専用で渡し、コンテナ内でビルド。両版の `--check` と引数付き JSON 例を確認。コンテナ、一時領域の消失と Docker Desktop の停止を確認した。

@@ -88,7 +88,7 @@ def main():
             for binary in ['rush', 'rush-migrate']:
                 package.add(Path('target/release')/binary, f'{name}/bin/{binary}', filter=clean)
             package.add('vendor/rustyline/LICENSE', f'{name}/LICENSE.rustyline', filter=clean)
-            for doc in [Path('LICENSE'), Path('README.md'), *sorted(Path('docs').glob('*.md')), *sorted(Path('docs').glob('*.tsv'))]:
+            for doc in [Path('LICENSE'), Path('README.md'), *sorted(Path('docs').rglob('*.md'))]:
                 package.add(doc, f'{name}/{doc}', filter=clean)
             package.add(metadata, f'{name}/BUILD.txt', filter=clean)
         digest = checksum(archive)

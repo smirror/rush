@@ -1,4 +1,6 @@
-# 対話シェルの性能測定
+# Phase 0〜4 の対話性能
+
+[検証記録一覧](README.md) · [機能の検証](verification.md) · [次の測定](daily-performance.md)
 
 ## 基準値（`3cd8eef`）
 
@@ -39,7 +41,7 @@
 
 ## 再測定
 
-macOS でリポジトリのルートから実行する。[測定スクリプト](../tools/bench.py)は Python 3 の標準ライブラリだけを使う。
+macOS でリポジトリのルートから実行する。[測定スクリプト](../../tools/bench.py)は Python 3 の標準ライブラリだけを使う。
 
 ```sh
 cargo build --release
