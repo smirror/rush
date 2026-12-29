@@ -78,6 +78,11 @@ def quoted_atoms(root):
     tool(root, 'show', 'touch fallback')
     tool(root, 'emit', r'''printf '%s:' "$#"; printf '<%s>' "$@"''')
     definition = 'fn show x {\nemit $x\nreturn 0\n}\n'
+
+    def check_file():
+        return subprocess.run([RUSH, '--check', 'test.rush'], cwd=root, env=dict(HOME=str(root), PATH='.:/usr/bin:/bin'),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+
     for quote, value in [('"', 'end\\'), ("'", 'end\\'), ('"', 'a) | && > $x * 終\\'),
                          ('"', 'two\\\\'), ('"', ''), ("'", '" and ) \\')]:
         call = 'show ' + quote + value + quote
@@ -90,9 +95,18 @@ def quoted_atoms(root):
                      'let v = ('+call.replace('show ', 'show 2>&1 ', 1)+').text()\nprintf %s $v']:
             r = run(root, definition + expr)
             assert (r.stdout, r.stderr, r.returncode) == (expected, b'', 0), (expr, r)
-            checked = subprocess.run([RUSH, '--check', 'test.rush'], cwd=root, env=dict(HOME=str(root), PATH='/usr/bin:/bin'),
-                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            checked = check_file()
             assert checked.returncode == 0, (expr, checked.stderr)
+
+    for expr in ['show "end\\"', 'show "end\\" | cat']:
+        r = run(root, 'fn wrap {\n' + expr + '\n}\n' + definition + 'wrap')
+        assert (r.stdout, r.stderr, r.returncode) == (b'1:<end\\>', b'', 0), (expr, r)
+        checked = check_file()
+        assert checked.returncode == 0, (expr, checked.stderr)
+        (root/'test.rush').write_text(expr + '\n' + definition)
+        checked = check_file()
+        assert checked.returncode != 0, (expr, checked)
+
     multi = definition + 'fn pair left right {\nemit $left $right\nreturn 0\n}\n'
     pair = r'''pair "first \" "second\"'''
     for expr in [pair, 'let r = '+pair+'\ncat <<< $r.stdout', 'true | '+pair+'|cat']:

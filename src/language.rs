@@ -688,12 +688,18 @@ pub fn check(
         pipeline: CheckPipeline,
         known: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
-        let mut defined = std::collections::HashSet::new();
-        for (n, stmt) in block {
+        // Function bodies run at call time and may refer to a later definition.
+        // Ordinary statements see only definitions preceding them in the block.
+        let mut definitions = std::collections::HashMap::new();
+        for (line, stmt) in block {
             if let Statement::Define(name, _) = stmt {
-                defined.insert(name.as_str());
+                definitions.entry(name.as_str()).or_insert(*line);
             }
-            let function = |name: &str| defined.contains(name) || known(name);
+        }
+        let in_body = |name: &str| definitions.contains_key(name) || known(name);
+        for (n, stmt) in block {
+            let function =
+                |name: &str| definitions.get(name).is_some_and(|line| line < n) || known(name);
             let result = match stmt {
                 Statement::Command(line) | Statement::Try(line) => {
                     command(line, pipeline, &function)
@@ -724,7 +730,7 @@ pub fn check(
                 Statement::For(_, _, body) | Statement::Stream(_, _, _, body) => {
                     walk(body, pipeline, &function)?
                 }
-                Statement::Define(_, f) => walk(&f.body, pipeline, &function)?,
+                Statement::Define(_, f) => walk(&f.body, pipeline, &in_body)?,
                 _ => (),
             }
         }
