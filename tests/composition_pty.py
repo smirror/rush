@@ -121,7 +121,25 @@ printf '%s\0' "$@"''')
     print('PASS spread: argv and paths, boundary, empty, types and OS limit')
 
 
+def compose(root):
+    text='  a | b > x * @y\n'
+    (root/'data').write_text(text)
+    source=r'''let value = (cat data).text()
+let option = ++ '--name=' $value
+let path = ++ 'dir ' $value '.out'
+printf '%s\0' $option pre$value "$value" > $path
+'''
+    out=run(root,source)
+    assert out.returncode==0,out
+    assert (root/('dir '+text+'.out')).read_bytes()==('--name='+text+'\0pre$value\0$value\0').encode()
+    assert not (root/'x').exists()
+    for bad in ['++','++ missing',"++ 'prefix' $argv","++ 'unclosed",'++ $missing',r"++ $r.text()"]:
+        out=run(root,r"let r = printf 'a\000b'"+'\nlet x = '+bad+'\ntouch marker')
+        assert out.returncode and not (root/'marker').exists(),bad
+    print('PASS explicit scalar concatenation: path and option bytes, no reparse')
+
+
 if __name__=='__main__':
-    for test in [dispatch,byte_input,spread]:
+    for test in [dispatch,byte_input,spread,compose]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

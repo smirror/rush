@@ -208,6 +208,25 @@ pub(crate) fn command_expr(expr: &str) -> Result<(&str, &str), String> {
     Err("コマンドを閉じる ) が必要です".into())
 }
 
+// ++ accepts explicit scalar references or literal atoms, never a command.
+fn parts(
+    mut args: &str,
+    mut consume: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("++ には連結する値が必要です".into());
+    }
+    while !args.is_empty() {
+        let (piece, rest) = word(args);
+        if !(piece.starts_with(['\'', '"', '$']) || piece.parse::<i64>().is_ok()) {
+            return Err("++ には引用文字列・整数・$変数を指定してください".into());
+        }
+        consume(piece)?;
+        args = rest;
+    }
+    Ok(())
+}
+
 fn is_atom(expr: &str, head: &str, args: &str) -> bool {
     expr.starts_with(['\'', '"', '$'])
         || expr.parse::<i64>().is_ok()
@@ -251,7 +270,7 @@ pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
     let (head, args) = word(expr);
     match head {
         "spawn" => return Some((args, true)),
-        "await" | "cancel" => return None,
+        "await" | "cancel" | "++" => return None,
         _ if is_atom(expr, head, args) => return None,
         _ => (),
     }
@@ -409,6 +428,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
             "spawn" if args.is_empty() => Err("spawn にコマンドが必要です".into()),
             "spawn" => pipeline(args, true),
             "await" | "cancel" => atom(args),
+            "++" => parts(args, atom),
             _ if is_atom(expr, head, args) => atom(expr),
             _ => pipeline(capture_parts(expr)?.0, true),
         }
@@ -655,6 +675,20 @@ impl Language {
                 return self
                     .with_pipeline(args, |cmd, vars| host.capture(cmd, vars, true))
                     .map(Value::Job)
+            }
+            "++" => {
+                let mut result = String::new();
+                parts(args, |piece| {
+                    match self.vars.atom(piece)?.scalar()? {
+                        Json::String(s) => result.push_str(&s),
+                        other => result.push_str(&other.to_string()),
+                    }
+                    Ok(())
+                })?;
+                if result.contains('\0') {
+                    return Err("引数に NUL は使えません".into());
+                }
+                return Ok(Value::Data(result.into()));
             }
             "await" | "cancel" => {
                 return Ok(Value::Output(Arc::new(self.wait(
