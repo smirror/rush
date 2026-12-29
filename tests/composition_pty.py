@@ -31,9 +31,13 @@ printf 'capture:%s' $t
 """
     out=run(root,source)
     assert out.stdout==b'local:two words\ncapture:local:two words\n',out
-    for bad in ['let x = echo','let x = spawn echo','pin x echo','true | echo','let x = true | echo',"let x = 'value'\nlet z = echo $x | cat"]:
-        out=run(root,'fn echo {\ntrue\necho\n}\n'+bad)
+    # Missing and excessive arguments must be rejected before starting any
+    # stage; a function name is never an invitation to run the fixture.
+    for bad in ['let x = echo','let x = spawn echo','pin x echo','true | echo','let x = true | echo',"let x = 'value'\nlet z = echo $x $x | cat", "alias other echo\ntrue | other 'x'"]:
+        out=run(root,'fn echo arg {\ntrue\nprintf %s $arg\n}\n'+bad)
         assert out.returncode and not (root/'log').exists(),(bad,out)
+    recursive=run(root, 'fn echo {\ntrue\necho\n}\nlet r = echo\nprintf %s $r.status')
+    assert recursive.stdout == b'2' and not (root/'log').exists(), recursive
     (root/'.rushrc').write_text("path prepend .\nalias echo='printf ALIAS'\n")
     def check(fd,command,until):
         os.write(fd,b'echo')

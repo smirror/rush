@@ -14,7 +14,7 @@ use std::{
 
 pub type Aliases = BTreeMap<String, Vec<String>>;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     pub aliases: Aliases,
     pub env: Environment,

@@ -231,6 +231,13 @@ struct Recorder(Vec<String>);
 
 impl Host for Recorder {
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+        if line == "invoke_stage" {
+            let call = vars.bind_stage("f", ["'two words|$x'"].into_iter())?;
+            let wire = serde_json::to_vec(&call).unwrap();
+            return serde_json::from_slice::<language::Call>(&wire)
+                .unwrap()
+                .invoke(self);
+        }
         assert!(
             !vars.has_function(line.split_ascii_whitespace().next().unwrap()),
             "direct function dispatched as external: {line}"
@@ -262,6 +269,19 @@ impl Host for Recorder {
     fn exiting(&self) -> bool {
         false
     }
+}
+
+#[test]
+fn function_snapshot_preserves_typed_values_and_return() {
+    let mut host = Recorder::default();
+    let code = Language::default()
+        .eval(
+            "fn f arg {\nshow $arg\nreturn 29\nshow wrong\n}\ninvoke_stage",
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(code, 29);
+    assert_eq!(host.0, ["two words|$x"]);
 }
 
 #[test]

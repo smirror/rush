@@ -17,6 +17,7 @@ pub enum ByteInput {
 pub struct Command<T = String> {
     pub program: T,
     pub args: Vec<T>,
+    pub invocation: Option<std::sync::Arc<[u8]>>,
     // First argv position supplied by a list, before any wrapper consumes it.
     // Even a list of length one must not become an executable name.
     pub first_list: Option<usize>,
@@ -46,6 +47,7 @@ pub struct Pipeline<T = String> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Word {
     value: String,
+    pub source: String,
     literal: bool,
 }
 
@@ -123,6 +125,7 @@ impl Pipeline<Word> {
                 });
             }
             commands.push(Command {
+                invocation: cmd.invocation,
                 first_list,
                 literal_alias,
                 bytes: cmd.bytes,
@@ -199,6 +202,7 @@ fn delimiter(ch: char) -> bool {
 
 /// 隣接する引用部分も一つの引数。展開結果を構文として再解釈しない。
 fn word(input: &mut Input) -> Result<Word, ParseError> {
+    let mut source = String::new();
     let mut value = String::new();
     let mut quote = None;
     let mut literal = false;
@@ -207,6 +211,7 @@ fn word(input: &mut Input) -> Result<Word, ParseError> {
             break;
         }
         input.next();
+        source.push(ch);
         match (quote, ch) {
             (None, '\'' | '"') => {
                 quote = Some(ch);
@@ -218,6 +223,7 @@ fn word(input: &mut Input) -> Result<Word, ParseError> {
                 let next = input
                     .next()
                     .ok_or(ParseError::Incomplete("エスケープする文字が必要です"))?;
+                source.push(next);
                 if quote.is_some() && !matches!(next, '"' | '\\') {
                     value.push('\\');
                 }
@@ -229,7 +235,11 @@ fn word(input: &mut Input) -> Result<Word, ParseError> {
     if quote.is_some() {
         return Err(ParseError::Incomplete("引用符が閉じていません"));
     }
-    Ok(Word { value, literal })
+    Ok(Word {
+        source,
+        value,
+        literal,
+    })
 }
 
 fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseError> {

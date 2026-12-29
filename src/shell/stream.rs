@@ -1,6 +1,6 @@
 //! A stream owns its producer, which runs out of the terminal's process group.
 //! The interpreter drives the reader; backpressure is the kernel pipe's job.
-use super::{builtin_name, Inputs, Shell, INTERRUPTED};
+use super::{builtin, Inputs, Shell, INTERRUPTED};
 use crate::{
     language::{Records, Variables},
     parser,
@@ -31,7 +31,7 @@ pub(super) fn open(
     vars: &Variables,
 ) -> Result<Box<dyn Records>, String> {
     let (plan, files) = shell.resolve(parser::capture(line)?, vars)?;
-    if plan.commands.iter().any(|cmd| builtin_name(&cmd.program)) {
+    if plan.commands.iter().any(builtin) {
         return Err("stream には外部パイプラインが必要です".into());
     }
     let (read, write) = io::pipe().map_err(|e| e.to_string())?;

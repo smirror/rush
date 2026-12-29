@@ -96,7 +96,35 @@ pub struct Shell {
     exit: Option<i32>,
 }
 
-use crate::dispatch::{self, builtin_name};
+use crate::dispatch;
+
+fn builtin(cmd: &Command) -> bool {
+    cmd.invocation.is_none() && dispatch::builtin_name(&cmd.program)
+}
+
+/// Entry point after the stage helper has applied its ordered redirections.
+pub fn function_stage(payload: &[u8]) -> io::Result<std::process::ExitCode> {
+    let (call, settings, workspace, status, next_id): (
+        crate::language::Call,
+        Settings,
+        Workspace,
+        i32,
+        usize,
+    ) = serde_json::from_slice(payload)?;
+    let mut shell = Shell::new(None);
+    shell.settings = settings;
+    shell.workspace = workspace;
+    shell.status = status;
+    // Never allow a job handle from the calling process to name a local job.
+    shell.next_id = next_id;
+    let code = call.invoke(&mut shell).unwrap_or_else(|e| {
+        eprintln!("rush: {e}");
+        2
+    });
+    Ok(std::process::ExitCode::from(
+        shell.exit.unwrap_or(code) as u8
+    ))
+}
 
 impl Shell {
     pub fn new(history: Option<PathBuf>) -> Self {
@@ -310,7 +338,7 @@ impl Shell {
             let first = &mut plan.commands[0];
             let record = !matches!(first.program.as_str(), "timeline" | "flow");
             // Resolve the inner command once, before both recording and launch.
-            let pin = if first.program == "pin" {
+            let pin = if first.program == "pin" && first.invocation.is_none() {
                 if first.args.len() < 2 || plan.background {
                     eprintln!("rush: usage: pin NAME COMMAND ...");
                     self.status = 1;
@@ -328,7 +356,11 @@ impl Shell {
                     vars.has_function(n)
                 })
                 .apply(first)?;
-                if plan.commands.iter().any(|cmd| builtin_name(&cmd.program)) {
+                if plan
+                    .commands
+                    .iter()
+                    .any(|cmd| builtin(cmd) || cmd.invocation.is_some())
+                {
                     return Err("pin は全段が外部コマンドのパイプライン専用です".into());
                 }
                 Some(name)
@@ -381,7 +413,7 @@ impl Shell {
             }
             return Ok(output.status);
         }
-        if plan.commands.iter().any(|c| builtin_name(&c.program)) {
+        if plan.commands.iter().any(builtin) {
             if plan.commands.len() != 1
                 || plan.background
                 || plan.commands[0].bytes.is_some()
@@ -404,6 +436,7 @@ impl Shell {
                 if _inherit
                     && tty.0.is_some()
                     && cmd.get_envs().next().is_none()
+                    && plan.commands[0].invocation.is_none()
                     && plan.commands[0].redirects.is_empty()
                 {
                     return runtime::darwin::suspended(cmd, |pid| {
@@ -549,9 +582,27 @@ impl Shell {
 
     fn resolve(
         &self,
-        plan: Pipeline<parser::Word>,
+        mut plan: Pipeline<parser::Word>,
         vars: &Variables,
     ) -> Result<(Pipeline, Inputs), String> {
+        // Bind typed atoms before ordinary argv expansion. Quoted or dynamic
+        // program names cannot turn an external launch into a function call.
+        for cmd in &mut plan.commands {
+            let name = &cmd.program.source;
+            if vars.has_function(name) {
+                let call = vars.bind_stage(name, cmd.args.iter().map(|arg| arg.source.as_str()))?;
+                let payload = serde_json::to_vec(&(
+                    call,
+                    &self.settings,
+                    &self.workspace,
+                    self.status,
+                    self.next_id,
+                ))
+                .map_err(|e| e.to_string())?;
+                cmd.invocation = Some(payload.into());
+                cmd.args.clear();
+            }
+        }
         let mut inputs = Vec::new();
         let mut resolved = plan.resolve_with(
             true,
@@ -603,6 +654,9 @@ impl Shell {
                 };
                 cmd.bytes = Some(ByteInput::Data(bytes.into()));
             }
+            if cmd.invocation.is_some() {
+                continue;
+            }
             dispatch::resolve(&cmd.program, &self.settings.aliases, |n| {
                 vars.has_function(n)
             })
@@ -650,7 +704,7 @@ impl Host for Shell {
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String> {
         let plan = parser::capture(line)?;
         let (plan, inputs) = self.resolve(plan, vars)?;
-        if plan.commands.iter().any(|c| builtin_name(&c.program)) {
+        if plan.commands.iter().any(builtin) {
             return Err("組み込みの捕捉はできません。外部コマンドはパスを明示してください".into());
         }
         let mode = self.mode(background);

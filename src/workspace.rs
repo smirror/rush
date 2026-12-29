@@ -18,7 +18,7 @@ const NOT_FOUND: &str = "指定した結果は固定されていません";
 const IMAGE_USAGE: &str =
     "usage: image NAME PATH | image NAME --base64 DATA | image NAME --clipboard";
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Workspace {
     pins: BTreeMap<String, Vec<u8>>,
 }

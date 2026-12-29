@@ -1,4 +1,5 @@
 //! 行単位の言語。コマンド自体の解析と実行は Host に任せる。
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -19,6 +20,7 @@ pub trait Host {
     fn set_status(&mut self, _status: i32) {}
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -27,7 +29,7 @@ pub struct Output {
     pub duration: Duration,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Value {
     Output(Arc<Output>),
     Job(usize),
@@ -125,7 +127,7 @@ impl Outcome {
 
 type Scope = HashMap<String, Value>;
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Variables {
     functions: HashMap<String, Arc<Function>>,
     globals: Scope,
@@ -135,6 +137,40 @@ pub struct Variables {
 impl Variables {
     pub fn has_function(&self, name: &str) -> bool {
         self.functions.contains_key(name)
+    }
+
+    fn bind<'a>(
+        &self,
+        f: &Function,
+        mut args: impl Iterator<Item = &'a str>,
+    ) -> Result<Scope, String> {
+        if self.locals.len() >= LIMIT {
+            return Err("呼び出しが深すぎます".into());
+        }
+        let mut scope = Scope::new();
+        for param in &f.params {
+            let arg = args.next().ok_or("関数の引数が足りません")?;
+            scope.insert(param.clone(), self.atom(arg)?);
+        }
+        if args.next().is_some() {
+            return Err("関数の引数が多すぎます".into());
+        }
+        Ok(scope)
+    }
+
+    pub fn bind_stage<'a>(
+        &self,
+        name: &str,
+        args: impl Iterator<Item = &'a str>,
+    ) -> Result<Call, String> {
+        let f = self.functions.get(name).ok_or("未定義の関数")?;
+        let scope = self.bind(f, args)?;
+        let mut vars = self.clone();
+        vars.locals.push(scope);
+        Ok(Call {
+            name: name.to_owned(),
+            vars,
+        })
     }
     /// コマンドの引数一つに対応する。展開結果を再解析しない。
     pub fn expand(&self, name: &str) -> Result<String, String> {
@@ -339,11 +375,13 @@ pub(crate) fn editing_job(line: &str) -> Option<&'static str> {
 
 type Block = Vec<(usize, Statement)>;
 
+#[derive(Serialize, Deserialize)]
 struct Function {
     params: Vec<String>,
     body: Block,
 }
 
+#[derive(Serialize, Deserialize)]
 enum Statement {
     Let(String, String),
     If(String, Block, Block),
@@ -616,6 +654,53 @@ pub enum Binding {
     Job(usize),
 }
 
+/// The worker receives typed values and an already parsed block, never
+/// interpolated source or a script assembled from argument strings.
+#[derive(Serialize, Deserialize)]
+pub struct Call {
+    name: String,
+    vars: Variables,
+}
+
+impl Call {
+    pub fn invoke(self, host: &mut impl Host) -> Result<i32, String> {
+        let f = self
+            .vars
+            .functions
+            .get(&self.name)
+            .cloned()
+            .ok_or("未定義の関数")?;
+        let mut language = Language {
+            vars: self.vars,
+            ..Language::default()
+        };
+        language.execute(&f.body, host).map(|s| s.code)
+    }
+}
+
+// Leave operators to the pipeline parser. A quoted atom containing `|`
+// is still one ordinary function argument.
+fn arguments(mut args: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if args.is_empty() {
+            return None;
+        }
+        let (arg, tail) = word(args);
+        args = tail;
+        Some(arg)
+    })
+}
+
+fn composed(args: &str) -> bool {
+    arguments(args).any(|arg| {
+        let tail = match arg.chars().next() {
+            Some(q @ ('\'' | '"')) => arg[1..].split_once(q).map_or(arg, |(_, tail)| tail),
+            _ => arg,
+        };
+        tail.contains(['|', '&', '<', '>'])
+    })
+}
+
 #[derive(Default)]
 pub struct Language {
     vars: Variables,
@@ -799,31 +884,17 @@ impl Language {
         let Some(f) = self.vars.functions.get(name).cloned() else {
             return host.run(line, &self.vars).map(Outcome::status);
         };
-        let scope = self.arguments(&f, args)?;
+        if composed(args) {
+            return host.run(line, &self.vars).map(Outcome::status);
+        }
+        let scope = self.vars.bind(&f, arguments(args))?;
         let result = self.scoped(&f.body, scope, host);
         self.returning = false;
         result
     }
 
-    fn arguments(&self, f: &Function, args: &str) -> Result<Scope, String> {
-        let mut scope = Scope::new();
-        let mut remaining = args;
-        for param in &f.params {
-            let (arg, rest) = word(remaining);
-            if arg.is_empty() {
-                return Err("関数の引数が足りません".into());
-            }
-            scope.insert(param.clone(), self.vars.atom(arg)?);
-            remaining = rest;
-        }
-        if !remaining.is_empty() {
-            return Err("関数の引数が多すぎます".into());
-        }
-        Ok(scope)
-    }
-
-    // Resolve the same function and bind the same values as a direct call.
-    // A wrapper is one command statement, not a second interpreter or a tee.
+    // Preserve individual stage statuses for existing one-pipeline wrappers.
+    // More general bodies run as one isolated stage instead.
     fn with_pipeline<T>(
         &mut self,
         line: &str,
@@ -834,14 +905,12 @@ impl Language {
             return launch(line, &self.vars);
         };
         let [(_, Statement::Command(body))] = f.body.as_slice() else {
-            return Err(format!(
-                "{name}: 結果を受け取れる関数は単一の外部パイプラインのみです"
-            ));
+            return launch(line, &self.vars);
         };
-        if self.vars.locals.len() >= LIMIT {
-            return Err("呼び出しが深すぎます".into());
+        if composed(args) {
+            return launch(line, &self.vars);
         }
-        let scope = self.arguments(&f, args)?;
+        let scope = self.vars.bind(&f, arguments(args))?;
         self.vars.locals.push(scope);
         let result = self.with_pipeline(body, launch);
         self.vars.locals.pop();

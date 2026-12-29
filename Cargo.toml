@@ -10,6 +10,7 @@ default-run = "rush"
 dirs = "5.0.1"
 glob = "0.3.3"
 rustyline = "14.0.0"
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 nix = { version = "0.28.0", features = ["fs", "poll", "process", "signal", "term"] }
 

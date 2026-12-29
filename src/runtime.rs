@@ -273,7 +273,7 @@ pub fn guard_pipes() -> io::Result<()> {
 }
 
 fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
-    let mut p = if cmd.redirects.is_empty() {
+    let mut p = if cmd.redirects.is_empty() && cmd.invocation.is_none() {
         Process::new(&cmd.program)
     } else {
         let mut helper = Process::new(std::env::current_exe()?);
@@ -296,6 +296,28 @@ fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
                 }
                 Redirect::MergeError => helper.arg("2>&1"),
             };
+        }
+        if let Some(payload) = &cmd.invocation {
+            // The typed snapshot is private to this child. It is not placed in
+            // argv, environment, stdin or a temporary file. Start the writer
+            // independently: even a large snapshot cannot block pipeline setup.
+            let (reader, mut writer) = io::pipe()?;
+            let bytes = payload.clone();
+            thread::Builder::new().spawn(move || {
+                let _ = writer.write_all(&bytes);
+            })?;
+            helper.arg("--function").arg(reader.as_raw_fd().to_string());
+            // SAFETY: reader is owned by this closure. Only async-signal-safe
+            // fcntl runs after fork, leaving all other children CLOEXEC.
+            unsafe {
+                helper.pre_exec(move || {
+                    if nix::libc::fcntl(reader.as_raw_fd(), nix::libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            return Ok(helper);
         }
         helper.arg("--").arg(&cmd.program);
         helper
@@ -338,6 +360,25 @@ pub fn exec_stage(
     loop {
         let op = args.next().ok_or_else(invalid)?;
         let op = op.to_str().ok_or_else(invalid)?;
+        if op == "--function" {
+            let fd = args
+                .next()
+                .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                .filter(|fd| *fd > 2)
+                .ok_or_else(invalid)?;
+            let mut payload = Vec::new();
+            let mut buf = [0; 16384];
+            loop {
+                match nix::unistd::read(fd, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => payload.extend_from_slice(&buf[..n]),
+                    Err(nix::errno::Errno::EINTR) => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            nix::unistd::close(fd)?;
+            return crate::shell::function_stage(&payload);
+        }
         if op == "--" {
             break;
         }
@@ -378,7 +419,7 @@ pub fn exec_stage(
 }
 
 // 実行中の待機スレッドと競合しないよう、親の環境は書き換えない。
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Environment(BTreeMap<String, Option<String>>);
 impl Environment {
     pub fn set(&mut self, name: &str, value: Option<String>) -> Result<(), String> {
