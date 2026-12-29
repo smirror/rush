@@ -42,13 +42,13 @@ def main():
     args = p.parse_args()
     image = sp.check_output(['docker','image','inspect','--format','{{.Id}}',args.image],text=True).strip()
     revision = sp.check_output(['git','rev-parse','HEAD'],text=True).strip()
-    sp.run(['git','diff','--quiet','HEAD','--','src','Cargo.toml','Cargo.lock','build.rs','tests','tools'],check=True)
+    sp.run(['git','diff','--quiet','HEAD','--','src','vendor','Cargo.toml','Cargo.lock','build.rs','tests','tools'],check=True)
     container = 'rush-test-'+uuid.uuid4().hex
     print('Linux isolated build',revision,image,flush=True)
     with tempfile.TemporaryDirectory(prefix='rush-linux-') as tmp:
         root = Path(tmp).resolve()
         cache(root)
-        archive = sp.check_output(['git','archive',revision,'Cargo.toml','Cargo.lock','build.rs','LICENSE','README.md','src','tools','docs','tests'])
+        archive = sp.check_output(['git','archive',revision,'Cargo.toml','Cargo.lock','build.rs','LICENSE','README.md','src','vendor','tools','docs','tests'])
         sp.run(['tar','-xf','-','-C',root],input=archive,check=True)
         cmds = ['rustc -V', 'python3 -B tools/regression.py'+(' --without-lints' if args.without_lints else '')]
         if args.package:

@@ -28,6 +28,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [dev-dependencies]
 wait-timeout = "0.2"
 
+# Preserve key handling but coalesce redraws for already-buffered input.
+[patch.crates-io]
+rustyline = { path = "vendor/rustyline" }
+
 [profile.release]
 panic = "abort"
 strip = "symbols"

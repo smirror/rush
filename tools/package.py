@@ -33,6 +33,8 @@ def verify(archive, digest, name):
                     shutil.copyfileobj(src, out)
                 target.chmod(member.mode & 0o755)
         folder = root / name
+        if (folder / 'LICENSE.rustyline').read_bytes() != Path('vendor/rustyline/LICENSE').read_bytes():
+            raise ValueError('missing or changed Rustyline license')
         for binary in ['rush', 'rush-migrate']:
             if checksum(folder / 'bin' / binary) != checksum(Path('target/release') / binary):
                 raise ValueError('packaged executable changed')
@@ -63,7 +65,7 @@ def main():
     revision = args.revision or sp.check_output(['git','rev-parse','HEAD'], text=True).strip()
     if not re.fullmatch('[0-9a-f]{40}', revision):
         parser.error('invalid revision')
-    if not args.revision and sp.call(['git','diff','--quiet','HEAD','--','src','build.rs','Cargo.toml','Cargo.lock','docs','README.md','LICENSE','tools']):
+    if not args.revision and sp.call(['git','diff','--quiet','HEAD','--','src','vendor','build.rs','Cargo.toml','Cargo.lock','docs','README.md','LICENSE','tools']):
         parser.error('commit the source before packaging')
     sp.run(['cargo','build','--bins','--locked','--release','--offline','-j','2'],check=True)
     system = {'Darwin':'macos', 'Linux':'linux'}[platform.system()]
@@ -85,6 +87,7 @@ def main():
         with tarfile.open(archive, 'w:gz') as package:
             for binary in ['rush', 'rush-migrate']:
                 package.add(Path('target/release')/binary, f'{name}/bin/{binary}', filter=clean)
+            package.add('vendor/rustyline/LICENSE', f'{name}/LICENSE.rustyline', filter=clean)
             for doc in [Path('LICENSE'), Path('README.md'), *sorted(Path('docs').glob('*.md')), *sorted(Path('docs').glob('*.tsv'))]:
                 package.add(doc, f'{name}/{doc}', filter=clean)
             package.add(metadata, f'{name}/BUILD.txt', filter=clean)

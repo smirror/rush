@@ -3,10 +3,10 @@ name: Rust
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'tools/**', 'Cargo.*', 'build.rs', '.github/workflows/rust.yml']
+    paths: ['src/**', 'vendor/**', 'tests/**', 'tools/**', 'Cargo.*', 'build.rs', '.github/workflows/rust.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'tools/**', 'Cargo.*', 'build.rs', '.github/workflows/rust.yml']
+    paths: ['src/**', 'vendor/**', 'tests/**', 'tools/**', 'Cargo.*', 'build.rs', '.github/workflows/rust.yml']
 
 permissions:
   contents: read

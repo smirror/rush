@@ -2,6 +2,8 @@
 
 対象は Unix の macOS / Linux。ビルドしたOS・CPU向けのネイティブバイナリであり、他のCPUや古いOS・libcとの互換性は保証しない。Linux の配布物は glibc 環境向け。署名・公証・自動更新は含まない。シェルの変更や設定の移行は不要。
 
+対話エディタには Rustyline 14.0.0 の同梱ソースを使う（リポジトリ内 `vendor/rustyline/RUSH.md`）。端末から既に受け取った連続入力の再描画をまとめるためで、ビルド時に外部のソースを上書きしない。配布物の `LICENSE.rustyline` は同ライブラリの MIT 許諾文で、展開後に原文との一致も検査する。
+
 ## 検査
 
 Rust stable（rustfmt、Clippy）、Python 3.11 以降、Git、Bash、一般的な Unix コマンド、PTY が必要。Linux では PID 1 が孤児を回収する環境を使う。リポジトリのルートから実行し、`CARGO_TARGET_DIR` や `RUSH_NO_PREVIEW` は指定しない。

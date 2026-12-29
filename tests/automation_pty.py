@@ -61,6 +61,24 @@ def toggle(home):
         for expr in ['true && echo keep', 'false || echo keep']:
             assert 'keep' in command(expr + key)
         assert 'from file' in command('echo $r.text()')
+
+        # One write, not bracketed paste. Check the final preview, redraw
+        # volume, and a separately typed key before committing the edit.
+        dest = root/'burst.txt'
+        payload = 'ab' * 255 + '終'
+        os.write(fd, ("printf '%s' '" + payload + "' >burst.tx").encode())
+        frame = until('> "burst.tx"'.encode())
+        assert len(frame) < 32768, len(frame)
+        os.write(fd, b't')
+        until('> "burst.txt"'.encode())
+        assert not dest.exists()
+        command('')
+        assert dest.read_bytes() == payload.encode()
+        # Backspace and Ctrl-U in the same input block must not be swallowed.
+        command('echo ignored >discarded\x15printf abcd\x7fZ >changed')
+        assert not (root/'discarded').exists()
+        assert (root/'changed').read_bytes() == b'abcZ'
+        print('PASS: bounded burst redraw, UTF-8, single key, Ctrl-U, backspace, deferred redirect')
     session(home, check)
     print('PASS: Alt-L toggle, history, stdin, redirect order, unsupported chains')
 
