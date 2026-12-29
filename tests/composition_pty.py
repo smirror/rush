@@ -139,7 +139,23 @@ printf '%s\0' $option pre$value "$value" > $path
     print('PASS explicit scalar concatenation: path and option bytes, no reparse')
 
 
+def failure(root):
+    definition="fn stop {\ntry sh -c 'exit 37'\ntouch missed\n}\n"
+    for action in ['stop','if stop {\ntrue\n} else {\ntouch missed\n}', 'for x in argv {\nstop\ntouch missed\n}', "try sh -c 'exit 37'"]:
+        r=run(root,definition+action+'\ntouch missed',['a','b'])
+        assert r.returncode==37 and b'try:' in r.stderr and not (root/'missed').exists(),r
+    r=run(root,"let x = (printf bad).json()\ntouch missed")
+    assert r.returncode==2 and b'JSON' in r.stderr and b'try:' not in r.stderr and not (root/'missed').exists(),r
+    r=run(root,'try false || true\ntry yes | head -n 1\nfalse && touch missed\necho ok')
+    assert r.stdout==b'y\nok\n' and not (root/'missed').exists(),r
+    def check(fd,command,until):
+        assert 'try:' in command('try false\\n./missing'.replace('\\n','\n'))
+        assert 'next' in command('echo next')
+    session(str(root),check)
+    print('PASS try failure propagation, conversion errors and REPL recovery')
+
+
 if __name__=='__main__':
-    for test in [dispatch,byte_input,spread,compose]:
+    for test in [dispatch,byte_input,spread,compose,failure]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

@@ -19,7 +19,17 @@ impl ToggleCapture {
         if head.starts_with('#')
             || matches!(
                 head,
-                "let" | "if" | "for" | "fn" | "else" | "spawn" | "await" | "cancel" | "{" | "}"
+                "let"
+                    | "try"
+                    | "if"
+                    | "for"
+                    | "fn"
+                    | "else"
+                    | "spawn"
+                    | "await"
+                    | "cancel"
+                    | "{"
+                    | "}"
             )
             || body.ends_with(" {")
             || body.trim_end() != body

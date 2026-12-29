@@ -58,7 +58,7 @@ fn word(input: &str) -> Check<(&str, &str)> {
 fn check_program(program: &str) -> Check<()> {
     match program {
         "eval" => Err("eval は実行時にコードを解釈します"),
-        "pin" | "pin-from" | "pins" | "compare" | "recall" | "unpin" | "image" | "path"
+        "try" | "pin" | "pin-from" | "pins" | "compare" | "recall" | "unpin" | "image" | "path"
         | "suggest" | "prompt" | "gitprompt" | "highlight" | "reload" | "dirs" | "jump"
         | "session" | "timeline" | "flow" | "table" | "view" => {
             Err("rush のワークスペース用コマンドと名前が衝突します")

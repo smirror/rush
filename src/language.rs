@@ -97,7 +97,7 @@ pub struct Variables {
 
 impl Variables {
     pub fn reject_function(&self, name: &str) -> Result<(), String> {
-        if self.functions.contains_key(name) || matches!(name, "await" | "cancel") {
+        if self.functions.contains_key(name) || matches!(name, "await" | "cancel" | "try") {
             return Err(format!("{name}: この位置で関数や待機処理は使えません。外部コマンドはパスを明示してください"));
         }
         Ok(())
@@ -264,6 +264,7 @@ pub(crate) fn editing_command(line: &str) -> Option<(&str, bool)> {
             }
             expr
         }
+        "try" => return Some((rest, false)),
         "fn" => return None,
         _ => return Some((line, false)),
     };
@@ -295,6 +296,7 @@ enum Statement {
     For(String, String, Block),
     Define(String, Arc<Function>),
     Command(String),
+    Try(String),
 }
 
 const LIMIT: usize = 32;
@@ -329,6 +331,14 @@ fn parse<'a>(
         };
         let (head, rest) = word(line);
         let stmt = match head {
+            "try" => {
+                if rest.is_empty()
+                    || matches!(word(rest).0, "let" | "if" | "fn" | "for" | "try" | "spawn")
+                {
+                    return Err(error());
+                }
+                Statement::Try(rest.into())
+            }
             "let" => {
                 let (name, expr) = rest.split_once('=').ok_or_else(error)?;
                 if expr.trim().is_empty() {
@@ -443,7 +453,7 @@ pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(),
     fn walk(block: &Block, pipeline: CheckPipeline) -> Result<(), String> {
         for (n, stmt) in block {
             let result = match stmt {
-                Statement::Command(line) => command(line, pipeline),
+                Statement::Command(line) | Statement::Try(line) => command(line, pipeline),
                 Statement::Let(_, expr) => expression(expr, pipeline),
                 Statement::If(test, _, _) => {
                     let (left, rest) = word(test);
@@ -488,6 +498,7 @@ pub enum Binding {
 #[derive(Default)]
 pub struct Language {
     vars: Variables,
+    failed: Option<i32>,
 }
 
 impl Language {
@@ -517,6 +528,7 @@ impl Language {
     }
 
     pub fn eval(&mut self, source: &str, host: &mut impl Host) -> Result<i32, String> {
+        self.failed = None;
         let (body, _) = parse(&mut source.lines().enumerate(), 0, false)?;
         self.execute(&body, host)
     }
@@ -531,6 +543,14 @@ impl Language {
                 .statement(stmt, host)
                 .map_err(|e| format!("{n} 行目: {e}"))?;
             host.set_status(status);
+            if let Some(code) = self.failed {
+                return Ok(code);
+            }
+            if matches!(stmt, Statement::Try(_)) && status != 0 && !host.exiting() {
+                eprintln!("rush: {n} 行目: try: 終了コード {status}");
+                self.failed = Some(status);
+                return Ok(status);
+            }
         }
         Ok(status)
     }
@@ -563,7 +583,7 @@ impl Language {
                 self.vars.functions.insert(name.clone(), f.clone());
                 Ok(0)
             }
-            Statement::Command(line) => self.command(line, host),
+            Statement::Command(line) | Statement::Try(line) => self.command(line, host),
             Statement::If(test, yes, no) => {
                 let (left, rest) = word(test);
                 let (op, right) = word(rest);
@@ -573,7 +593,7 @@ impl Language {
                     equal == (op == "==")
                 } else {
                     let status = self.command(test, host)?;
-                    if host.exiting() {
+                    if host.exiting() || self.failed.is_some() {
                         return Ok(status);
                     }
                     status == 0
@@ -595,7 +615,7 @@ impl Language {
                 for v in values {
                     status =
                         self.scoped(body, Scope::from([(name.clone(), Value::Data(v))]), host)?;
-                    if host.exiting() {
+                    if host.exiting() || self.failed.is_some() {
                         break;
                     }
                 }
