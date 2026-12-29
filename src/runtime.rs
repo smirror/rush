@@ -69,10 +69,11 @@ pub enum Mode {
 
 impl Mode {
     fn shared(self) -> bool {
-        matches!(self, Self::Script | Self::Inline)
+        self == Self::Script
     }
     pub fn null_input(self, captured: bool) -> bool {
-        self == Self::Background || captured
+        use std::io::IsTerminal;
+        self == Self::Background || captured || (self == Self::Inline && io::stdin().is_terminal())
     }
 }
 
@@ -183,14 +184,6 @@ fn reap(
                 continue;
             }
             Ok(WaitStatus::Stopped(pid, _)) => {
-                if mode == Mode::Inline {
-                    // A synchronous loop body shares the interpreter's group. It
-                    // cannot be detached as a resumable foreground job.
-                    for &child in &s.active {
-                        let _ = kill(child, Signal::SIGKILL);
-                    }
-                    continue;
-                }
                 s.stopped.insert(pid);
                 ready.notify_all();
                 continue;
