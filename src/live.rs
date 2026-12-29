@@ -343,6 +343,10 @@ impl Live {
                 return Stream::Unknown;
             }
             edit.stage.words.drain(..2);
+            if matches!(edit.stage.words[0].as_str(), "await" | "cancel" | "try:") {
+                edit.summary.push_str("pin: 言語操作は実行不可");
+                return Stream::Unknown;
+            }
             if self.functions.contains(&edit.stage.words[0]) {
                 edit.summary.push_str("pin: 関数非対応");
                 return Stream::Unknown;

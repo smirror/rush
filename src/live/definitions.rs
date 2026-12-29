@@ -244,7 +244,7 @@ impl Stage {
         match self.executable() {
             "gzip" | "gunzip" => self.gzip_opts() || self.gzip_inspect().is_some(),
             "jq" => self.jq_opts(),
-            "sort" => self.opts("rfnou", &["--reverse", "--numeric-sort"]),
+            "sort" => self.opts("rfnou", &["--reverse", "--numeric-sort", "--output"]),
             "uniq" => self.opts("cdiu", &["--count", "--repeated", "--unique"]),
             "wc" => self.opts("l", &["--lines"]),
             "grep" => self.opts("ivncEwFxrR", &["--ignore-case", "--line-number"]),
@@ -327,8 +327,23 @@ impl Stage {
             ],
         )
     }
+    // The last operand of uniq can be an output path. sort -o/--output
+    // consumes an option argument, not a normal input path. Do not infer
+    // a pipeline type (in either direction) from a file-writing invocation.
+    fn file_result(&self) -> bool {
+        let (flags, args) = self.operands();
+        match self.executable() {
+            "sort" => self.flag('o') || flags.iter().any(|s| s == "--output"),
+            "uniq" => args.len() >= 2,
+            _ => false,
+        }
+    }
     pub(super) fn output(&self) -> Stream {
-        if self.dynamic.is_some() || !self.understood_options() || !self.redirects.is_empty() {
+        if self.dynamic.is_some()
+            || !self.understood_options()
+            || self.file_result()
+            || !self.redirects.is_empty()
+        {
             return Stream::Unknown;
         }
         match self.executable() {
@@ -358,7 +373,11 @@ impl Stage {
         }
     }
     pub(super) fn check(&self, upstream: Stream) -> &'static str {
-        if self.dynamic.is_some() || !self.understood_options() || !self.redirects.is_empty() {
+        if self.dynamic.is_some()
+            || !self.understood_options()
+            || self.file_result()
+            || !self.redirects.is_empty()
+        {
             return "";
         }
         let (flags, args) = self.operands();
@@ -482,7 +501,8 @@ impl Stage {
             "sed" if flag('i') || flags.iter().any(|s| s == "--in-place") => {
                 return "ファイルを直接編集".into()
             }
-            "sort" if flag('o') => "並べ替えて書き込み".into(),
+            "sort" if self.file_result() => "並べ替えてファイルへ書き込み指定".into(),
+            "uniq" if self.file_result() => "重複処理結果のファイル書き込み指定".into(),
             "sort" if flag('r') => "逆順に並べ替え".into(),
             "sort" => "並べ替え".into(),
             "wc" if flag('l') || flags.iter().any(|s| s == "--lines") => "行数を数える".into(),

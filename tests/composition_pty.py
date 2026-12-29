@@ -85,7 +85,7 @@ def collisions(root):
 
 
 def provenance(root):
-    for name in ['wrong','jq','tee','consume','gzip','git','rg','grep','tail']:
+    for name in ['wrong','jq','tee','consume','gzip','git','rg','grep','tail','sort','uniq','wc']:
         tool(root,name,'echo '+name+' >> launched')
     for line,values in [
         ('pin p ...$argv',['wrong']),
@@ -116,6 +116,9 @@ def provenance(root):
         command("let change = ++ '-' 'C'")
         command('alias repo git $change')
         command('alias odd git --unknown')
+        command("let option = ++ '-' 'o'")
+        command('alias store sort $option')
+        command('alias unique uniq data')
         for alias,program,prefix,option in [('replace','rg','-','r'), ('walk','grep','-','r'), ('watch','tail','-','F'), ('follow','tail','--','follow')]:
             command(f"let flag = ++ '{prefix}' '{option}'")
             command(f'alias {alias} {program} $flag')
@@ -129,6 +132,14 @@ def provenance(root):
             ('unsure log','書き込み方法は不明','表示と上書き'),
             ('tee log --append','書き込み方法は不明','表示と上書き'),
             ('tee -- --append','表示と上書き','表示と追記'),
+            ('sort data | wc -l','[テキスト]','ファイルへ書き込み'),
+            ('uniq data | wc -l','[テキスト]','ファイル書き込み'),
+            ('sort -o out data | wc -l','ファイルへ書き込み指定','[テキスト]'),
+            ('sort --output out data | wc -l','ファイルへ書き込み指定','[テキスト]'),
+            ('store out data | wc -l','ファイルへ書き込み指定','[テキスト]'),
+            ('uniq data out | wc -l','ファイル書き込み指定','[テキスト]'),
+            ('unique out | wc -l','ファイル書き込み指定','[テキスト]'),
+            ('sort ...$opts data | wc -l','出力型は不明','[テキスト]'),
             ('rg -r NEW OLD file','オプションの作用・出力型は不明','再帰'),
             ('replace NEW OLD file','オプションの作用・出力型は不明','再帰'),
             ('grep -r OLD dir','再帰','作用・出力型は不明'),
@@ -169,7 +180,8 @@ def provenance(root):
         assert 'alive' in command('echo alive')
     session(str(root),check)
     assert not (root/'launched').exists() and not (root/'log').exists()
-    print('PASS spread cannot select pin command; PTY rg/grep/tail/git -C, aliases, static, conflicting, unknown, downstream, function stdin')
+    assert not (root/'out').exists()
+    print('PASS pin target, sort/uniq file vs pipe, rg/grep/tail/git -C, aliases and unknown arguments')
 
 
 def alias_values(root):
@@ -295,6 +307,15 @@ def job_preview(root):
             for verb,description in [('cancel','ジョブを中断・回収'),('await','ジョブの終了を待機')]:
                 if aliased:
                     command('alias '+verb+' echo')
+                line='pin p '+verb+' job'
+                os.write(fd,b'\x1b[200~'+line.encode()+b'\x1b[201~')
+                shown=until('pin: 言語操作は実行不可'.encode())
+                os.write(fd,b'\x03')
+                shown+=until(b'\x1b[?2004l')
+                until(b'%> ')
+                assert b'echo' not in shown and '引数を出力'.encode() not in shown,line
+                assert 'この位置で' in command(line)
+                os.kill(int((root/'pending').read_text()),0)
                 for prefix in ('','try: ','let result = ','if '):
                     line=prefix+verb+' job'+(' {' if prefix=='if ' else '')
                     os.write(fd,b'\x1b[200~'+line.encode()+b'\x1b[201~')
@@ -316,7 +337,7 @@ def job_preview(root):
         assert 'received' in command('printf %s $result.text()')
     session(str(root),check)
     assert not (root/'launched').exists()
-    print('PASS await/cancel before aliases in 16 unsubmitted previews, then actual cancel and await')
+    print('PASS 16 job previews + 4 pin preview/refusal pairs with and without aliases, actual cancel and await')
 
 
 def trailing(root):
@@ -429,6 +450,20 @@ else:
             assert command('wc -c <<< $copy.stdout').strip().split()[0]==str(count)
             command('cat <<< $copy.stdout > received')
             assert (root/'received').read_bytes()==data[:count]
+        tool(root,'ignore',"trap '' INT; echo $$ > ignoring; echo IGNORED >&2; exec sleep 9")
+        tool(root,'produce','echo $$ > producer_pid; echo line; exec sleep 12')
+        for body in ['./ignore','./ignore | cat','try: ./ignore']:
+            os.write(fd,('for x in stream lines ./produce {\n'+body+'\n}\r').encode())
+            until(b'IGNORED\r\n')
+            child=int((root/'ignoring').read_text())
+            producer=int((root/'producer_pid').read_text())
+            os.kill(child,0)
+            os.kill(producer,0)
+            os.write(fd,b'\x03')
+            until(b'%> ')
+            gone(child)
+            gone(producer)
+            assert 'alive' in command('echo alive')
         for mode in ['output','error']:
             command('fn hold_'+mode+' {\n./handoff '+mode+'\n}')
         from itertools import product
@@ -439,7 +474,6 @@ else:
         checks.append(('await','ignore_int'))
         # EOF on stream stdout must not release the group if stdin is blocked.
         checks.append(('stream','./handoff input <<< $r.stdout'))
-        tool(root,'produce','echo $$ > producer_pid; echo line; exec sleep 12')
         for source in ['./handoff input ignore <<< $r.stdout','./handoff input ignore <<< $r.stdout | cat','let nested = ./handoff output ignore','let nested = ignore_int','pin rows ./handoff output ignore','let task = spawn ignore_int\nlet nested = await task']:
             checks.append(('body',source))
         for action,source in checks:
@@ -472,7 +506,7 @@ else:
                 gone(int((root/'producer_pid').read_text()))
             assert command('wc -c <<< $r.stdout').strip().split()[0]==str(len(data))
     session(str(root),check)
-    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await + 6 stream bodies')
+    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin + SIG_IGN capture and await + 6 piped and 3 ordinary stream bodies')
 
 
 def spread(root):
