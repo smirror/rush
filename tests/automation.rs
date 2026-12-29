@@ -173,6 +173,57 @@ flow
 }
 
 #[test]
+fn nul_paths_preserve_git_order_and_never_substitute_invalid_names() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let git = |args: &[&str]| {
+        let r = Command::new("/usr/bin/git")
+            .env_clear()
+            .env("HOME", dir)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{r:?}");
+        r.stdout
+    };
+    git(&["init", "-q"]);
+    let names = ["-e", "a b", "c\nd", "@absent", "*", "猫"];
+    for name in names {
+        fs::write(dir.join(name), b"").unwrap();
+    }
+    let mut add = vec!["--literal-pathspecs", "add", "--"];
+    add.extend(names);
+    git(&add);
+    let raw = git(&["ls-files", "-z"]);
+    assert_eq!(raw.iter().filter(|&&b| b == 0).count(), names.len());
+    let result = run(
+        dir,
+        r"let r = git ls-files -z
+for path in r.paths0() {
+    printf '%s\0' $path
+}
+for empty in (printf '').paths0() {
+    echo wrong
+}",
+        &[],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, raw);
+    let data = b"valid\0\xff\0";
+    fs::write(dir.join("list"), data).unwrap();
+    let r = run(dir, "for p in (cat list).paths0() {\n    echo $p\n}", &[]);
+    assert!(
+        !r.status.success()
+            && r.stdout.is_empty()
+            && String::from_utf8_lossy(&r.stderr).contains("UTF-8")
+    );
+    assert_eq!(run(dir, "cat list | cat", &[]).stdout, data);
+}
+
+#[test]
 fn pin_limits_preserve_existing_bytes() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();

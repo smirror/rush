@@ -49,9 +49,13 @@ impl Value {
             (Bytes(b), "json()") => {
                 Data(serde_json::from_slice(&b).map_err(|e| format!("JSON 変換エラー: {e}"))?)
             }
-            (Bytes(b), "text()" | "lines()") => {
+            (Bytes(b), "text()" | "lines()" | "paths0()") => {
                 let text = String::from_utf8(b).map_err(|e| format!("UTF-8 変換エラー: {e}"))?;
-                if key == "lines()" {
+                // Validate the entire list before the first iteration. Never
+                // substitute replacement characters into a filesystem name.
+                if key == "paths0()" {
+                    Data(text.split_terminator('\0').collect::<Vec<_>>().into())
+                } else if key == "lines()" {
                     Data(text.lines().collect::<Vec<_>>().into())
                 } else {
                     Data(text.into())
@@ -508,7 +512,9 @@ impl Language {
                     self.vars.atom(expr)?
                 };
                 let Value::Data(Json::Array(values)) = value else {
-                    return Err("for には .lines() または JSON 配列が必要です".into());
+                    return Err(
+                        "for には .lines()、.paths0()、argv または JSON 配列が必要です".into(),
+                    );
                 };
                 let mut status = 0;
                 for v in values {
