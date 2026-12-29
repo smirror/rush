@@ -37,6 +37,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "mv",
     "path",
     "pin",
+    "pin-from",
     "pins",
     "printenv",
     "printf",
@@ -420,6 +421,7 @@ impl Stage {
             }
             "wait" => "ジョブを待機".into(),
             "bg" => "バックグラウンド再開".into(),
+            "pin-from" => return "再実行せずバイト列を固定（同名は置換）".into(),
             "pin" => return "コマンドを実行して結果を固定".into(),
             "pins" | "compare" | "recall" => "固定結果を表示".into(),
             "unpin" => "固定を解除".into(),

@@ -308,7 +308,7 @@ impl Shell {
             let mode = self.mode(plan.background);
             let entry = record.then(|| self.timeline.begin(&plan, mode, output));
             let job = self.next_id;
-            self.status = match self.pipeline(line, plan, inputs, pin) {
+            self.status = match self.pipeline(line, plan, inputs, pin, vars) {
                 Ok(status) => status,
                 Err(e) => {
                     eprintln!("rush: {e}");
@@ -329,6 +329,7 @@ impl Shell {
         plan: Pipeline,
         inputs: Inputs,
         pin: Option<String>,
+        vars: &Variables,
     ) -> Result<i32, String> {
         if let Some(name) = pin {
             self.workspace.validate_name(&name)?;
@@ -368,13 +369,14 @@ impl Shell {
                         | "table"
                         | "pins"
                         | "pin"
+                        | "pin-from"
                 )
         }) {
             if plan.commands.len() != 1 || plan.background || !plan.commands[0].redirects.is_empty()
             {
                 return Err("組み込みコマンドは単独で使ってください".into());
             }
-            return self.builtin(&plan.commands[0]);
+            return self.builtin(&plan.commands[0], vars);
         }
         let tty = self.terminal(!plan.background);
         let job = match runtime::launch(
@@ -424,7 +426,7 @@ impl Shell {
         })
     }
 
-    fn builtin(&mut self, c: &Command) -> Result<i32, String> {
+    fn builtin(&mut self, c: &Command, vars: &Variables) -> Result<i32, String> {
         if settings::directive(&c.program) {
             return self.settings.apply(c).map(|_| 0);
         }
@@ -439,6 +441,12 @@ impl Shell {
                     .or_else(dirs::home_dir)
                     .ok_or("cd: HOME not set")?;
                 self.visits.change(&path)?;
+            }
+            "pin-from" => {
+                let [name, field] = c.args.as_slice() else {
+                    return Err("usage: pin-from NAME RESULT.stdout|RESULT.stderr".into());
+                };
+                self.workspace.pin(name, vars.bytes(field)?)?;
             }
             "timeline" | "flow" => {
                 self.timeline.show(&c.program, &c.args)?;

@@ -89,6 +89,13 @@ impl Variables {
         })
     }
 
+    pub fn bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        match self.get(path)? {
+            Value::Bytes(bytes) => Ok(bytes),
+            _ => Err("バイト列を指定してください（例: r.stdout / r.stderr）".into()),
+        }
+    }
+
     fn get(&self, path: &str) -> Result<Value, String> {
         let (name, keys) = path.split_once('.').unwrap_or((path, ""));
         let v = self
