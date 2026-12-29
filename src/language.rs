@@ -338,6 +338,88 @@ fn parse<'a>(
     Ok((body, false))
 }
 
+// Both evaluation and static inspection use these exact expression boundaries.
+fn capture_parts(expr: &str) -> Result<(&str, &str), String> {
+    let (line, suffix) = if let Some(inner) = expr.strip_prefix('(') {
+        command_expr(inner)?
+    } else {
+        (expr, "")
+    };
+    if line.trim().is_empty()
+        || (!suffix.is_empty()
+            && (!suffix.starts_with('.')
+                || suffix[1..]
+                    .split('.')
+                    .any(|s| s.is_empty() || s.contains(char::is_whitespace))))
+    {
+        return Err("不正なコマンド式です".into());
+    }
+    Ok((line, suffix))
+}
+
+// No Host or Variables from the session are available to this pass. Inspect
+// both arms and function bodies, but never resolve names or expand words.
+type CheckPipeline = fn(&str, bool) -> Result<(), String>;
+pub fn check(source: &str, offset: usize, pipeline: CheckPipeline) -> Result<(), String> {
+    fn atom(s: &str) -> Result<(), String> {
+        if s.starts_with(['\'', '"']) {
+            Variables::default().atom(s)?;
+        } else if s.is_empty() || s.contains(char::is_whitespace) || s == "$" {
+            return Err("値が必要です".into());
+        }
+        Ok(())
+    }
+    fn expression(expr: &str, pipeline: CheckPipeline) -> Result<(), String> {
+        let (head, args) = word(expr);
+        match head {
+            "spawn" if args.is_empty() => Err("spawn にコマンドが必要です".into()),
+            "spawn" => pipeline(args, true),
+            "await" | "cancel" => atom(args),
+            _ if is_atom(expr, head, args) => atom(expr),
+            _ => pipeline(capture_parts(expr)?.0, true),
+        }
+    }
+    fn walk(block: &Block, pipeline: CheckPipeline) -> Result<(), String> {
+        for (n, stmt) in block {
+            let result = match stmt {
+                Statement::Command(line) => match word(line.trim_end()) {
+                    ("await" | "cancel", args) => atom(args),
+                    _ => pipeline(line, false),
+                },
+                Statement::Let(_, expr) => expression(expr, pipeline),
+                Statement::If(test, _, _) => {
+                    let (left, rest) = word(test);
+                    let (op, right) = word(rest);
+                    if matches!(op, "==" | "!=") {
+                        atom(left).and_then(|_| atom(right))
+                    } else {
+                        pipeline(test, false)
+                    }
+                }
+                Statement::For(_, expr, _) if expr.starts_with('(') => expression(expr, pipeline),
+                Statement::For(_, expr, _) => atom(expr),
+                Statement::Define(..) => Ok(()),
+            };
+            result.map_err(|e| format!("{n} 行目: {e}"))?;
+            match stmt {
+                Statement::If(_, a, b) => {
+                    walk(a, pipeline)?;
+                    walk(b, pipeline)?;
+                }
+                Statement::For(_, _, body) => walk(body, pipeline)?,
+                Statement::Define(_, f) => walk(&f.body, pipeline)?,
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+    if let Some(i) = source.lines().position(|s| s.contains('\0')) {
+        return Err(format!("{} 行目: NUL 文字は使えません", i + offset + 1));
+    }
+    let (body, _) = parse(&mut (offset..).zip(source.lines()), 0, false)?;
+    walk(&body, pipeline)
+}
+
 #[derive(Default)]
 pub struct Language {
     vars: Variables,
@@ -489,20 +571,7 @@ impl Language {
         if is_atom(expr, head, args) {
             return self.vars.atom(expr);
         }
-        let (line, suffix) = if let Some(expr) = expr.strip_prefix('(') {
-            command_expr(expr)?
-        } else {
-            (expr, "")
-        };
-        if line.trim().is_empty()
-            || (!suffix.is_empty()
-                && (!suffix.starts_with('.')
-                    || suffix[1..]
-                        .split('.')
-                        .any(|s| s.is_empty() || s.contains(char::is_whitespace))))
-        {
-            return Err("不正なコマンド式です".into());
-        }
+        let (line, suffix) = capture_parts(expr)?;
         let id = host.capture(line, &self.vars, false)?;
         let out = Value::Output(Arc::new(host.wait(id, false)?));
         match suffix.strip_prefix('.') {

@@ -248,6 +248,7 @@ impl Shell {
             }
             if let Some(live) = rl.helper_mut() {
                 live.configure(&self.settings);
+                live.line_offset = source.lines().count();
                 let handler = crate::live::ToggleCapture {
                     aliases: self.settings.aliases.clone(),
                     functions: language.function_names().cloned().collect(),
@@ -604,13 +605,7 @@ impl Host for Shell {
         self.execute(line, vars)
     }
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String> {
-        let pipelines = parser::parse(line).map_err(|e| e.to_string())?;
-        let Ok([plan]) = <[_; 1]>::try_from(pipelines) else {
-            return Err("式には単一のパイプラインが必要です".into());
-        };
-        if plan.background {
-            return Err("式では & の代わりに spawn を使ってください".into());
-        }
+        let plan = parser::capture(line)?;
         let (plan, inputs) = self.resolve(plan, vars)?;
         let capture = Capture::spawn(
             &plan.commands,

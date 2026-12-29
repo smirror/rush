@@ -233,6 +233,23 @@ fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseErro
 }
 
 /// 行全体が有効な場合のみ実行計画を返す。
+pub fn capture(line: &str) -> Result<Pipeline<Word>, String> {
+    let plans = parse(line).map_err(|e| e.to_string())?;
+    let [plan] = <[_; 1]>::try_from(plans).map_err(|_| "式には単一のパイプラインが必要です")?;
+    if plan.background {
+        return Err("式では & の代わりに spawn を使ってください".into());
+    }
+    Ok(plan)
+}
+
+pub fn check(line: &str, captured: bool) -> Result<(), String> {
+    if captured {
+        capture(line).map(drop)
+    } else {
+        parse(line).map(drop).map_err(|e| e.to_string())
+    }
+}
+
 pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
     use ParseError::{Incomplete, Invalid};
     if line.contains('\0') {

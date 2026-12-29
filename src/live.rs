@@ -21,6 +21,7 @@ const MODES: &[&str] = &["600", "644", "700", "755"];
 const PATH: &[&str] = &["./"];
 
 pub struct Live {
+    pub line_offset: usize,
     budget: Duration,
     path: Option<String>,
     aliases: Aliases,
@@ -31,6 +32,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Self {
+            line_offset: 0,
             budget: Duration::from_millis(5),
             path: None,
             aliases: Aliases::default(),
@@ -61,13 +63,16 @@ impl Hinter for Live {
 
     fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<Explanation> {
         let start = Instant::now();
+        let buffer = line;
         let multiline = line.contains('\n');
         let line = if multiline {
             line[..pos].rsplit('\n').next().unwrap_or_default()
         } else {
             line
         };
-        let text = match self.scan(line, false, start) {
+        let scan = self.scan(line, false, start);
+        let syntax_error = matches!(scan, Err(Issue::Syntax(..)));
+        let mut text = match scan {
             Ok(Some(edit)) => edit.summary,
             Ok(None) => String::new(),
             Err(Issue::Syntax(at, reason)) => {
@@ -76,6 +81,29 @@ impl Hinter for Live {
             }
             Err(Issue::Limit) => LIMIT.into(),
         };
+        if buffer.len() <= MAX_BYTES && start.elapsed() < self.budget && text != LIMIT {
+            let head = line.split_whitespace().next();
+            let header =
+                matches!(head, Some("if" | "for" | "fn")) && line.trim_end().ends_with(" {");
+            if syntax_error || header || matches!(head, Some("let" | "spawn" | "await" | "cancel"))
+            {
+                // Check a complete header without requiring the body while editing.
+                let closed;
+                let statement = if header {
+                    closed = format!("{line}\n}}");
+                    &closed
+                } else {
+                    line
+                };
+                let offset =
+                    self.line_offset + buffer[..pos].bytes().filter(|&b| b == b'\n').count();
+                if let Err(reason) = crate::language::check(statement, offset, crate::parser::check)
+                {
+                    let safe = reason.replace(char::is_control, " ");
+                    text = format!("{safe} {text}");
+                }
+            }
+        }
         if text.is_empty() && !self.suggest {
             return None;
         }

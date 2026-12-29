@@ -221,6 +221,23 @@ impl Host for Recorder {
 }
 
 #[test]
+fn check_visits_unexecuted_branches_and_definitions() {
+    for (source, n) in [
+        ("if true {\n} else {\nlet r = (bad).text()\n}", 3),
+        ("fn f {\nlet r = spawn bad\n}", 2),
+    ] {
+        assert_eq!(
+            language::check(source, 0, |line, capture| if capture && line == "bad" {
+                Err("invalid".into())
+            } else {
+                Ok(())
+            }),
+            Err(format!("{n} 行目: invalid"))
+        );
+    }
+}
+
+#[test]
 fn preview_selects_the_same_command_as_the_evaluator() {
     for (statement, background) in [
         ("let x = rm -rf victim", false),
