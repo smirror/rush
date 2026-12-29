@@ -772,6 +772,13 @@ mod tests {
         for (line, expected, absent) in [
             ("tee log", "表示と上書き", "表示と追記"),
             ("tee -a log", "表示と追記", "表示と上書き"),
+            ("tee -ia log", "表示と追記", "表示と上書き"),
+            ("tee --append log", "表示と追記", "表示と上書き"),
+            ("tee -- --append", "表示と上書き", "表示と追記"),
+            ("tee --unknown log", "書き込み方法は不明", "表示と上書き"),
+            ("tee -x log", "書き込み方法は不明", "表示と上書き"),
+            ("tee log --append", "書き込み方法は不明", "表示と上書き"),
+            ("jq . -r | jq .", "JSON を処理", "[JSON]"),
             ("tee '...$opts' log", "表示と上書き", "作用・出力型は不明"),
             ("tee ...$opts log", "作用・出力型は不明", "表示と上書き"),
             ("tee $flag log", "作用・出力型は不明", "表示と上書き"),

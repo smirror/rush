@@ -107,10 +107,19 @@ def provenance(root):
     (root/'.rushrc').write_text("path prepend .\nalias write='tee'\n")
     def check(fd,command,until):
         command("let opts = (printf '%s\\n' -a -r).lines()")
+        command("let flag = ++ '--' 'append'")
+        command('alias save tee $flag')
+        command("alias unsure='tee --unknown'")
         command('fn sample {\nconsume <<< @rows\n}')
         for line,expected,forbidden in [
             ('tee log','表示と上書き','表示と追記'),
             ('tee -a log','表示と追記','表示と上書き'),
+            ('tee --append log','表示と追記','表示と上書き'),
+            ('save log','表示と追記','表示と上書き'),
+            ('tee --unknown log','書き込み方法は不明','表示と上書き'),
+            ('unsure log','書き込み方法は不明','表示と上書き'),
+            ('tee log --append','書き込み方法は不明','表示と上書き'),
+            ('tee -- --append','表示と上書き','表示と追記'),
             ('tee ...$opts log','作用・出力型は不明','表示と上書き'),
             ('write ...$opts log','作用・出力型は不明','表示と上書き'),
             ('jq . | jq .','[JSON]','作用・出力型は不明'),
@@ -158,6 +167,11 @@ def alias_values(root):
     assert (root/'args').read_bytes()==b'two words\0'*3
     assert not (root/'wrong_call').exists()
     print('PASS only literal alias specs are parsed, dynamic argv stays one argument')
+    if os.uname().sysname=='Linux':
+        (root/'log').write_bytes(b'old\n')
+        r=run(root,"let flag = ++ '--' 'append'\nalias save tee $flag\nprintf 'new\\n' | save log")
+        assert r.returncode==0 and r.stdout==b'new\n' and (root/'log').read_bytes()==b'old\nnew\n',r
+        print('PASS GNU tee --append through alias preserves old data')
 
 
 def pending_preview(root):
@@ -240,6 +254,70 @@ head -c 1 <<< $r.stdout
     p=subprocess.run([RUSH,'many'],cwd=root,env=dict(HOME=str(root),PATH='/usr/bin:/bin'),preexec_fn=limit,capture_output=True,timeout=12)
     assert p.stdout==b'\0'*64 and p.returncode==0,p
     print('PASS byte input: reuse, size, empty, conflicts, Ctrl-C, child and FD cleanup')
+
+
+def handoff(root):
+    import sys
+    data=bytes(range(256))*4096+b'\n'
+    (root/'data').write_bytes(data)
+    helper=root/'handoff'
+    helper.write_text('#!'+sys.executable+'\n'+'''import os, sys, time, signal
+from pathlib import Path
+parent=os.getpid()
+if os.fork(): os._exit(0)
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+for _ in range(200):
+    if os.getppid()!=parent: break
+    time.sleep(.005)
+time.sleep(.1)
+if sys.argv[1]=='wait':
+    Path('group').write_text(f'{parent} {os.getpid()} {os.getpgrp()}')
+    with open('/dev/tty','wb') as tty: tty.write(b'HANDOFF\\\\n')
+    time.sleep(9)
+else:
+    sys.stdout.buffer.write(sys.stdin.buffer.read(1 if sys.argv[1]=='early' else -1))
+''')
+    helper.chmod(0o700)
+    prefix='let r = cat data\n'
+    for mode,expected in [('full',data),('early',data[:1])]:
+        source=prefix+'let copy = ./handoff '+mode+' <<< $r.stdout\ncat <<< $copy.stdout'
+        r=run(root,source)
+        assert r.returncode==0 and r.stdout==expected,(mode,r.returncode,len(r.stdout),r.stderr[:100])
+    def gone(pid):
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            try:
+                os.kill(pid,0)
+            except ProcessLookupError:
+                return
+            time.sleep(.01)
+        raise AssertionError(('handoff still alive',pid))
+    def check(fd,command,until):
+        command('let r = cat data')
+        for mode,count in [('full',len(data)),('early',1)]:
+            command('let copy = ./handoff '+mode+' <<< $r.stdout')
+            assert command('wc -c <<< $copy.stdout').strip().split()[0]==str(count)
+            command('cat <<< $copy.stdout > received')
+            assert (root/'received').read_bytes()==data[:count]
+        for background in [False,True]:
+            if background:
+                command('let job = spawn ./handoff wait <<< $r.stdout')
+            else:
+                os.write(fd,b'let r = ./handoff wait <<< $r.stdout\r')
+            until(b'HANDOFF')
+            direct,descendant,group=map(int,(root/'group').read_text().split())
+            gone(direct)
+            os.kill(descendant,0)
+            if background:
+                command('cancel job')
+            else:
+                os.write(fd,b'\x03')
+                until(b'%> ')
+            gone(descendant)
+            gone(group)
+            assert command('wc -c <<< $r.stdout').strip().split()[0]==str(len(data))
+    session(str(root),check)
+    print('PASS inherited byte stdin: delayed 1048577 B, early 1 B, Ctrl-C and cancel after parent exit')
 
 
 def spread(root):
@@ -427,6 +505,6 @@ exec /bin/cat "$@"''')
 
 
 if __name__=='__main__':
-    for test in [dispatch,collisions,provenance,alias_values,pending_preview,byte_input,spread,compose,failure,stream,workflow]:
+    for test in [dispatch,collisions,provenance,alias_values,pending_preview,byte_input,handoff,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

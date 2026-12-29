@@ -167,12 +167,19 @@ impl Stage {
             .chain(self.overwrite.then_some("[警告: 上書き] "))
     }
 
+    // Some tools accept options after the first operand, others do not.
+    // Do not infer a default effect or stream type from just the prefix.
+    fn late_option(&self) -> bool {
+        let (flags, args) = self.operands();
+        !flags.iter().any(|s| s == "--") && args.iter().any(|s| s.starts_with('-') && s != "-")
+    }
     fn opts(&self, shorts: &str, longs: &[&str]) -> bool {
-        self.operands().0.iter().all(|s| {
-            s == "--"
-                || longs.contains(&s.as_str())
-                || (!s.starts_with("--") && s[1..].chars().all(|c| shorts.contains(c)))
-        })
+        !self.late_option()
+            && self.operands().0.iter().all(|s| {
+                s == "--"
+                    || longs.contains(&s.as_str())
+                    || (!s.starts_with("--") && s[1..].chars().all(|c| shorts.contains(c)))
+            })
     }
     fn gzip_opts(&self) -> bool {
         self.opts(
@@ -202,6 +209,38 @@ impl Stage {
                 .0
                 .iter()
                 .any(|s| matches!(s.as_str(), "--stdout" | "--to-stdout"))
+    }
+    fn tee_effect(&self) -> &'static str {
+        let (flags, paths) = self.operands();
+        let unknown = "tee: 書き込み方法は不明";
+        let mut append = false;
+        let mut long = false;
+        for flag in flags {
+            match flag.as_str() {
+                "--" => break,
+                "--append" => {
+                    long = true;
+                    append = true;
+                }
+                "--ignore-interrupts" => long = true,
+                _ if !flag.starts_with("--")
+                    && flag[1..].chars().all(|c| matches!(c, 'a' | 'i')) =>
+                {
+                    append |= flag.contains('a')
+                }
+                _ => return unknown,
+            }
+        }
+        if self.late_option() {
+            return unknown;
+        }
+        match (paths.is_empty(), append, long) {
+            (true, _, _) => "tee: 標準出力へ複製",
+            (_, true, true) => "表示と追記（長いオプション対応時）",
+            (_, true, false) => "表示と追記",
+            (_, false, true) => "表示と上書き（長いオプション対応時）",
+            _ => "表示と上書き",
+        }
     }
     fn jq_opts(&self) -> bool {
         self.opts(
@@ -366,8 +405,7 @@ impl Stage {
             "cp" => "コピー・上書きの可能性".into(),
             "mv" => "移動・上書きの可能性".into(),
             "touch" => "作成または時刻変更".into(),
-            "tee" if flag('a') => "表示と追記".into(),
-            "tee" => "表示と上書き".into(),
+            "tee" => self.tee_effect().into(),
             "find" => return "検索・オプションにより実行/削除".into(),
             "sed" if flag('i') => return "ファイルを直接編集".into(),
             "sort" if flag('o') => "並べ替えて書き込み".into(),

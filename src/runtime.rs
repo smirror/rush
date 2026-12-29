@@ -30,6 +30,8 @@ pub enum State {
 struct Progress {
     active: HashSet<Pid>,
     guard: Option<Pid>,
+    feeding: bool,
+    cancel_input: bool,
     stopped: HashSet<Pid>,
     status: i32,
     interrupted: bool,
@@ -37,7 +39,7 @@ struct Progress {
 }
 impl Progress {
     fn state(&self) -> State {
-        if self.active.is_empty() {
+        if self.active.is_empty() && !self.feeding {
             State::Done(self.status)
         } else if !self.stopped.is_empty()
             && self
@@ -128,6 +130,9 @@ impl Job {
 
     pub fn signal(&self, sig: Signal) -> Result<(), String> {
         let mut state = self.progress.0.lock().unwrap();
+        if sig == Signal::SIGKILL {
+            state.cancel_input = true;
+        }
         if state.active.is_empty() {
             return Ok(());
         }
@@ -410,10 +415,11 @@ pub fn launch(
         Some(_) => return Err(io::Error::other("未解決の標準入力")),
         None => (None, None),
     };
-    // A producer may exit after passing stdout to a grandchild. Keep a direct
-    // child in its process group until EOF or cancellation, so killpg never
-    // needs to target a potentially recycled ID after the stages are reaped.
-    let (guard_pid, guard) = if mode == Mode::Stream {
+    // A producer or byte consumer may transfer its pipes and exit. For a
+    // private capture group, retain a signal target until the readers see
+    // EOF, even if the original processes have all been reaped.
+    let guarded_capture = capture.is_some() && feed.is_some() && !mode.shared();
+    let (guard_pid, guard) = if mode == Mode::Stream || guarded_capture {
         let mut child = Process::new(std::env::current_exe()?)
             .arg(STREAM_GUARD)
             .stdin(Stdio::piped())
@@ -477,6 +483,8 @@ pub fn launch(
         Mutex::new(Progress {
             active: children.into_iter().chain(guard_pid).collect(),
             guard: guard_pid,
+            feeding: feed.is_some(),
+            cancel_input: false,
             stopped: HashSet::new(),
             status: 0,
             interrupted: false,
@@ -492,7 +500,8 @@ pub fn launch(
             use nix::poll::{poll, PollFd, PollFlags};
             use std::os::fd::AsFd;
             let mut rest = &data[..];
-            while !rest.is_empty() && !done.0.lock().unwrap().active.is_empty() {
+            // The reader, not its original parent, owns the pipe lifetime.
+            while !rest.is_empty() && !done.0.lock().unwrap().cancel_input {
                 match writer.write(rest) {
                     Ok(0) => break,
                     Ok(n) => rest = &rest[n..],
@@ -503,9 +512,16 @@ pub fn launch(
                             25u16,
                         );
                     }
-                    Err(_) => break,
+                    Err(_) => break, // EPIPE: downstream deliberately stopped reading.
                 }
             }
+            drop(writer);
+            let mut progress = done.0.lock().unwrap();
+            progress.feeding = false;
+            if progress.active.is_empty() {
+                progress.finished = Some(Instant::now());
+            }
+            done.1.notify_all();
         });
     }
     let monitor = progress.clone();
@@ -523,8 +539,9 @@ pub fn launch(
 // 結果を要求した式だけが、標準出力と標準エラーを並行して読み取る。
 type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 
-fn collect(reader: PipeReader) -> Reader {
+fn collect(reader: PipeReader, guard: Option<Arc<std::process::ChildStdin>>) -> Reader {
     thread::spawn(move || {
+        let _keep_group = guard;
         const LIMIT: u64 = 8 * 1024 * 1024;
         let mut bytes = Vec::new();
         reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -560,9 +577,7 @@ impl Capture {
         let start = Instant::now();
         let (out, stdout) = io::pipe()?;
         let (err, stderr) = io::pipe()?;
-        let out = collect(out);
-        let err = collect(err);
-        let job = launch(
+        let mut job = launch(
             commands,
             env,
             label,
@@ -570,11 +585,12 @@ impl Capture {
             Some(&(stdout, Some(stderr))),
             |_, _| Ok(None),
         )?;
+        let guard = job.guard.take().map(Arc::new);
         Ok(Self {
             job,
             start,
-            out,
-            err,
+            out: collect(out, guard.clone()),
+            err: collect(err, guard),
         })
     }
 
