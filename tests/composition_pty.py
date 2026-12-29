@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+import time
 from jobs_pty import RUSH, session
 
 
@@ -241,8 +242,42 @@ printf 'second\r\nlast' ''')
         until(b'%> ')
         reaped()
         assert 'alive' in command('echo alive')
+
+        # No sleep or synchronization gap after the body prints: a terminal
+        # handoff to a dying echo used to swallow this interrupt.
+        for _ in range(5):
+            os.write(fd,b'for x in stream lines ./block {\necho $x\n}\r')
+            until(b'ready\r\n')
+            os.write(fd,b'\x03')
+            until(b'%> ')
+            reaped()
+        assert 'alive' in command('echo alive')
+
+        def gone(pid):
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline:
+                try:
+                    os.kill(pid,0)
+                except ProcessLookupError:
+                    return
+                time.sleep(.01)
+            raise AssertionError(('still present',pid))
+
+        # Only the grandchild holds stdout. Prove the direct stage has already
+        # been reaped before sending the interrupt.
+        tool(root,'orphan','echo $$ > stream_pid; sleep 8 & echo $! > descendant; echo ORPHAN >&2')
+        os.write(fd,b'for x in stream lines ./orphan {\necho $x\n}\r')
+        until(b'ORPHAN\r\n')
+        gone(int((root/'stream_pid').read_text()))
+        descendant=int((root/'descendant').read_text())
+        leader=os.getpgid(descendant)
+        os.write(fd,b'\x03')
+        until(b'%> ')
+        gone(descendant)
+        gone(leader)
+        assert 'alive' in command('echo alive')
     session(str(root),check)
-    print('PASS stream handshake, limits, boundary, producer errors and cancellation')
+    print('PASS stream handshake, limits, boundary, producer errors, immediate Ctrl-C x5 and inherited stdout')
 
 
 def workflow(root):

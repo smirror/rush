@@ -29,6 +29,7 @@ pub enum State {
 
 struct Progress {
     active: HashSet<Pid>,
+    guard: Option<Pid>,
     stopped: HashSet<Pid>,
     status: i32,
     interrupted: bool,
@@ -38,7 +39,12 @@ impl Progress {
     fn state(&self) -> State {
         if self.active.is_empty() {
             State::Done(self.status)
-        } else if self.stopped == self.active {
+        } else if !self.stopped.is_empty()
+            && self
+                .active
+                .iter()
+                .all(|p| Some(*p) == self.guard || self.stopped.contains(p))
+        {
             State::Stopped
         } else {
             State::Running
@@ -55,9 +61,14 @@ pub enum Mode {
     Script,
     Foreground,
     Background,
+    Stream,
+    Inline,
 }
 
 impl Mode {
+    fn shared(self) -> bool {
+        matches!(self, Self::Script | Self::Inline)
+    }
     pub fn null_input(self, captured: bool) -> bool {
         self == Self::Background || captured
     }
@@ -69,6 +80,7 @@ pub struct Job {
     mode: Mode,
     pub label: String,
     progress: Monitor,
+    guard: Option<std::process::ChildStdin>,
 }
 
 /// Each child publishes exactly one terminal event. Readers need not retain
@@ -76,6 +88,10 @@ pub struct Job {
 pub type StageResult = Arc<std::sync::OnceLock<(i32, Option<i32>)>>;
 
 impl Job {
+    pub fn close_guard(&mut self) {
+        self.guard.take();
+    }
+
     pub fn state(&self) -> State {
         self.progress.0.lock().unwrap().state()
     }
@@ -115,7 +131,7 @@ impl Job {
         if state.active.is_empty() {
             return Ok(());
         }
-        if self.mode == Mode::Script {
+        if self.mode.shared() {
             return Err("共有プロセスグループには送信できません".into());
         }
         killpg(self.pgid, sig).map_err(|e| e.to_string())?;
@@ -152,6 +168,14 @@ fn reap(
                 (pid, 128 + sig as i32, Some(sig as i32))
             }
             Ok(WaitStatus::Stopped(pid, _)) => {
+                if mode == Mode::Inline {
+                    // A synchronous loop body shares the interpreter's group. It
+                    // cannot be detached as a resumable foreground job.
+                    for &child in &s.active {
+                        let _ = kill(child, Signal::SIGKILL);
+                    }
+                    continue;
+                }
                 s.stopped.insert(pid);
                 ready.notify_all();
                 continue;
@@ -190,6 +214,7 @@ fn reap(
 // 待つ pre_exec 内の open も避ける。転送のある段だけ同じ実行ファイルの
 // 専用入口を経由し、子が転送を適用してから同じ PID で目的のコマンドに移る。
 pub const STAGE: &str = "--rush-internal-stage";
+pub const STREAM_GUARD: &str = "--rush-internal-stream-guard";
 
 fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
     let mut p = if cmd.redirects.is_empty() {
@@ -334,7 +359,7 @@ fn stage(
     prepare: &impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<(Pid, Option<PipeReader>)> {
     let mut p = process?;
-    if mode != Mode::Script {
+    if !mode.shared() {
         p.process_group(group.map_or(0, Pid::as_raw));
     }
     let inherited = input.is_none();
@@ -385,10 +410,25 @@ pub fn launch(
         Some(_) => return Err(io::Error::other("未解決の標準入力")),
         None => (None, None),
     };
+    // A producer may exit after passing stdout to a grandchild. Keep a direct
+    // child in its process group until EOF or cancellation, so killpg never
+    // needs to target a potentially recycled ID after the stages are reaped.
+    let (guard_pid, guard) = if mode == Mode::Stream {
+        let mut child = Process::new(std::env::current_exe()?)
+            .arg(STREAM_GUARD)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        (Some(Pid::from_raw(child.id() as i32)), child.stdin.take())
+    } else {
+        (None, None)
+    };
     for (index, cmd) in commands.iter().enumerate() {
         let result = stage(
             process(cmd, env),
-            children.first().copied(),
+            guard_pid.or_else(|| children.first().copied()),
             input,
             index + 1 == commands.len(),
             mode,
@@ -401,8 +441,11 @@ pub fn launch(
                 input = next;
             }
             Err(e) => {
+                if let Some(pid) = guard_pid {
+                    children.insert(0, pid);
+                }
                 if let Some(first) = children.first() {
-                    if mode == Mode::Script {
+                    if mode.shared() {
                         // 親や同じジョブの他のコマンドには送らない。
                         for &pid in &children {
                             let _ = kill(pid, Signal::SIGKILL);
@@ -418,10 +461,10 @@ pub fn launch(
             }
         }
     }
-    let pgid = if mode == Mode::Script {
+    let pgid = if mode.shared() {
         getpgrp()
     } else {
-        children[0]
+        guard_pid.unwrap_or(children[0])
     };
     let last = *children.last().unwrap();
     let stages: Vec<StageResult> = children.iter().map(|_| StageResult::default()).collect();
@@ -432,7 +475,8 @@ pub fn launch(
         .collect();
     let progress = Arc::new((
         Mutex::new(Progress {
-            active: children.into_iter().collect(),
+            active: children.into_iter().chain(guard_pid).collect(),
+            guard: guard_pid,
             stopped: HashSet::new(),
             status: 0,
             interrupted: false,
@@ -472,6 +516,7 @@ pub fn launch(
         mode,
         label: label.to_owned(),
         progress,
+        guard,
     })
 }
 

@@ -83,6 +83,7 @@ type Inputs = Vec<tempfile::TempPath>;
 pub struct Shell {
     history: Option<PathBuf>,
     controls_tty: bool,
+    stream_depth: usize,
     interactive: bool,
     jobs: BTreeMap<usize, (Job, Inputs)>,
     next_id: usize,
@@ -128,6 +129,7 @@ impl Shell {
         Self {
             history,
             controls_tty: Terminal::owner().is_some(),
+            stream_depth: 0,
             interactive: false,
             jobs: BTreeMap::new(),
             next_id: 1,
@@ -176,6 +178,10 @@ impl Shell {
     fn mode(&self, background: bool) -> Mode {
         if background {
             Mode::Background
+        } else if self.interactive && self.stream_depth != 0 {
+            // Keep the interpreter in the foreground across record boundaries:
+            // otherwise Ctrl+C can land on an already-exited body command.
+            Mode::Inline
         } else if self.interactive {
             Mode::Foreground
         } else {
@@ -637,9 +643,12 @@ impl Host for Shell {
         line: &str,
         vars: &Variables,
     ) -> Result<Box<dyn crate::language::Records>, String> {
-        stream::open(self, line, vars)
+        let producer = stream::open(self, line, vars)?;
+        self.stream_depth += 1;
+        Ok(producer)
     }
     fn finish_stream(&mut self, id: u64, code: i32) {
+        self.stream_depth -= 1;
         self.timeline.finish(id, code, None);
     }
     fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {

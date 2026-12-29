@@ -40,7 +40,7 @@ pub(super) fn open(
         &plan.commands,
         &shell.settings.env,
         line,
-        Mode::Background,
+        Mode::Stream,
         Some(&(write, None)),
         |_, _| Ok(None),
     )
@@ -110,7 +110,10 @@ impl Records for Producer {
             .map_err(|e| format!("stream: UTF-8 変換エラー: {e}"))
     }
 
-    fn finish(self: Box<Self>, cancel: bool) -> (u64, i32) {
+    fn finish(mut self: Box<Self>, cancel: bool) -> (u64, i32) {
+        if !cancel {
+            self.job.close_guard();
+        }
         let code = loop {
             if !cancel {
                 if let Some(State::Done(status)) = self.job.wait_interruptible(interrupted) {
