@@ -41,8 +41,9 @@ no_llvm_build
 # Created by default with `src/ci/docker/run.sh`
 /obj/
 
-## Local benchmark samples (keep summaries in Markdown)
-/docs/**/*.tsv
+## Keep raw measurements local even if --raw points outside target/benchmarks/.
+## Publish the findings in docs/reports/ as Markdown instead.
+*.tsv
 
 ## Temporary files
 *~

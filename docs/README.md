@@ -20,4 +20,5 @@
 
 - [設計方針](design.md)と[ロードマップ](roadmap.md)で、rush の目標と今後の変更を確認する。
 - [検証と配布](distribution.md)の手順に沿ってテストを実行し、ローカルで配布物を作る。
-- [検証記録](reports/README.md)で過去のテスト結果と性能測定の記録を調べる。
+- [macOS の起動時間](reports/startup-measurements.md)で、4 ms の目標をどの版で達成できたか、負荷によってどれだけ変わったかを調べる。
+- [検証記録一覧](reports/README.md)で、機能ごとのテスト結果や配布物の確認方法を調べる。
