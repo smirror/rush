@@ -14,6 +14,7 @@ pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub status: i32,
+    pub stages: Vec<(i32, Option<i32>)>,
     pub duration: Duration,
 }
 
@@ -30,6 +31,15 @@ impl Value {
         use Value::*;
         Ok(match (self, key) {
             (Output(o), "status") => Data(o.status.into()),
+            (Output(o), "statuses") => Data(Json::Array(
+                o.stages.iter().map(|(code, _)| Json::from(*code)).collect(),
+            )),
+            (Output(o), "stages") => Data(Json::Array(
+                o.stages
+                    .iter()
+                    .map(|(code, signal)| serde_json::json!({"status":code,"signal":signal}))
+                    .collect(),
+            )),
             (Output(o), "duration") => Data((o.duration.as_millis() as u64).into()),
             (Output(o), "stderr") => Bytes(o.stderr.clone()),
             (Output(o), "stdout" | "bytes()") => Bytes(o.stdout.clone()),

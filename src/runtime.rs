@@ -65,10 +65,15 @@ impl Mode {
 
 pub struct Job {
     pub pgid: Pid,
+    pub stages: Vec<StageResult>,
     mode: Mode,
     pub label: String,
     progress: Monitor,
 }
+
+/// Each child publishes exactly one terminal event. Readers need not retain
+/// a Job (or its arguments), nor compete with its sole waitpid thread.
+pub type StageResult = Arc<std::sync::OnceLock<(i32, Option<i32>)>>;
 
 impl Job {
     pub fn state(&self) -> State {
@@ -122,7 +127,13 @@ impl Job {
 }
 
 /// ジョブごとに回収する。プロンプトの入力待ち中も終了した子を残さない。
-fn reap(pgid: Pid, last: Pid, progress: Monitor, mode: Mode) {
+fn reap(
+    pgid: Pid,
+    last: Pid,
+    progress: Monitor,
+    mode: Mode,
+    mut stages: std::collections::HashMap<Pid, StageResult>,
+) {
     // 共有グループの停止は外側のシェルが扱う。再開直後に古い停止通知で
     // 待機を抜けると、子の終了前に次の文を実行してしまう。
     let flags = if mode == Mode::Script {
@@ -134,11 +145,11 @@ fn reap(pgid: Pid, last: Pid, progress: Monitor, mode: Mode) {
         let event = waitpid(Pid::from_raw(-pgid.as_raw()), Some(flags));
         let (lock, ready) = &*progress;
         let mut s = lock.lock().unwrap();
-        let (pid, code) = match event {
-            Ok(WaitStatus::Exited(pid, code)) => (pid, code),
+        let (pid, code, signal) = match event {
+            Ok(WaitStatus::Exited(pid, code)) => (pid, code, None),
             Ok(WaitStatus::Signaled(pid, sig, _)) => {
                 s.interrupted |= sig == Signal::SIGINT;
-                (pid, 128 + sig as i32)
+                (pid, 128 + sig as i32, Some(sig as i32))
             }
             Ok(WaitStatus::Stopped(pid, _)) => {
                 s.stopped.insert(pid);
@@ -159,6 +170,9 @@ fn reap(pgid: Pid, last: Pid, progress: Monitor, mode: Mode) {
             }
             _ => continue,
         };
+        if let Some(slot) = stages.remove(&pid) {
+            let _ = slot.set((code, signal));
+        }
         if pid == last {
             s.status = code;
         }
@@ -400,6 +414,12 @@ pub fn launch(
         children[0]
     };
     let last = *children.last().unwrap();
+    let stages: Vec<StageResult> = children.iter().map(|_| StageResult::default()).collect();
+    let by_pid = children
+        .iter()
+        .copied()
+        .zip(stages.iter().cloned())
+        .collect();
     let progress = Arc::new((
         Mutex::new(Progress {
             active: children.into_iter().collect(),
@@ -411,9 +431,10 @@ pub fn launch(
         Condvar::new(),
     ));
     let monitor = progress.clone();
-    thread::spawn(move || reap(pgid, last, monitor, mode));
+    thread::spawn(move || reap(pgid, last, monitor, mode, by_pid));
     Ok(Job {
         pgid,
+        stages,
         mode,
         label: label.to_owned(),
         progress,

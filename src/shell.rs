@@ -373,6 +373,7 @@ impl Shell {
             let capture =
                 Capture::spawn(&plan.commands, &self.settings.env, line, self.mode(false))
                     .map_err(|e| e.to_string())?;
+            self.timeline.track(&capture.job);
             let output = self.collect(capture, false)?;
             io::stderr()
                 .write_all(&output.stderr)
@@ -418,6 +419,7 @@ impl Shell {
                 return Ok(runtime::launch_status(&e));
             }
         };
+        self.timeline.track(&job);
         if !plan.background {
             if let State::Done(code) = job.wait() {
                 if job.interrupted() {
@@ -621,6 +623,7 @@ impl Host for Shell {
         self.next_id += 1;
         let mode = self.mode(background);
         let entry = self.timeline.begin(&plan, mode, Destination::Capture);
+        self.timeline.track(&capture.job);
         self.timeline.finish(entry, 0, Some(id));
         self.captures.insert(id, (capture, inputs));
         Ok(id)
@@ -630,6 +633,7 @@ impl Host for Shell {
             .captures
             .remove(&id)
             .ok_or("このジョブはすでに回収されています")?;
+        let stages = capture.job.stages.clone();
         let collected = self.collect(capture, cancel);
         self.timeline
             .reaped(id, collected.as_ref().map_or(1, |out| out.status));
@@ -638,6 +642,10 @@ impl Host for Shell {
             stdout: out.stdout,
             stderr: out.stderr,
             status: out.status,
+            stages: stages
+                .iter()
+                .map(|s| s.get().copied().ok_or("段の終了結果がありません"))
+                .collect::<Result<_, _>>()?,
             duration: out.duration,
         })
     }

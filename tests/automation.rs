@@ -128,6 +128,51 @@ fn reuse_captured_bytes_once() {
 }
 
 #[test]
+fn stage_order_and_reason_are_independent_of_pipeline_status() {
+    let tmp = tempdir().unwrap();
+    let result = run(
+        tmp.path(),
+        r#"let r = false | cat
+flow
+for code in r.statuses {
+    printf 'status=%s\n' $code
+}
+printf 'final=%s\n' $r.status
+let job = spawn sh -c 'sleep 0.2; exit 7' | sh -c 'exit 143'
+flow
+let x = await job
+flow 5
+for s in x.stages {
+    printf 'stage=%s:%s\n' $s.status $s.signal
+}
+let y = sh -c 'kill -TERM $$' | cat
+flow
+for s in y.stages {
+    printf 'stage=%s:%s\n' $s.status $s.signal
+}
+yes | head -n 1 && echo ok || echo wrong
+flow
+"#,
+        &[],
+    );
+    let text = String::from_utf8_lossy(&result.stdout);
+    for part in [
+        "[exit 1]",
+        "[exit 0]",
+        "status=1\nstatus=0\nfinal=0",
+        "[未回収]",
+        "[exit 7]",
+        "stage=7:null\nstage=143:null",
+        "[signal 15]",
+        "stage=143:15\nstage=0:null",
+        "y\nok\n",
+    ] {
+        assert!(text.contains(part), "{part}: {text} {:?}", result.stderr);
+    }
+    assert!(result.status.success() && !text.contains("wrong"));
+}
+
+#[test]
 fn pin_limits_preserve_existing_bytes() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();

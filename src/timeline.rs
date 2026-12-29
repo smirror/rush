@@ -18,6 +18,7 @@ struct Entry {
     elapsed: u128,
     label: String,
     flow: String,
+    stages: Vec<crate::runtime::StageResult>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Destination {
@@ -104,8 +105,15 @@ impl Timeline {
             elapsed: 0,
             label,
             flow,
+            stages: Vec::new(),
         });
         self.next
+    }
+    // Called synchronously between begin and finish for external pipelines.
+    pub fn track(&mut self, job: &crate::runtime::Job) {
+        if let Some(e) = self.entries.back_mut() {
+            e.stages = job.stages.iter().take(32).cloned().collect();
+        }
     }
     pub fn finish(&mut self, id: u64, status: i32, job: Option<usize>) {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
@@ -136,17 +144,22 @@ impl Timeline {
                     println!("#{} {result} {}ms {}", e.id, e.elapsed, e.label);
                 }
             }
-            ("flow", []) => print!("{}", self.entries.back().ok_or("flow: 記録なし")?.flow),
-            ("flow", [n]) => {
-                let id = n.parse::<u64>().map_err(|_| "usage: flow [NUMBER]")?;
-                print!(
-                    "{}",
-                    self.entries
-                        .iter()
-                        .find(|e| e.id == id)
-                        .ok_or("flow: 記録なし")?
-                        .flow
-                );
+            ("flow", [] | [_]) => {
+                let entry = if let Some(n) = args.first() {
+                    let id = n.parse::<u64>().map_err(|_| "usage: flow [NUMBER]")?;
+                    self.entries.iter().find(|e| e.id == id)
+                } else {
+                    self.entries.back()
+                }
+                .ok_or("flow: 記録なし")?;
+                for (i, line) in entry.flow.lines().enumerate() {
+                    match entry.stages.get(i).map(|s| s.get()) {
+                        None => println!("{line}"),
+                        Some(None) => println!("{line} [未回収]"),
+                        Some(Some((_, Some(sig)))) => println!("{line} [signal {sig}]"),
+                        Some(Some((code, None))) => println!("{line} [exit {code}]"),
+                    }
+                }
             }
             _ => return Err("usage: timeline | flow [NUMBER]".into()),
         }

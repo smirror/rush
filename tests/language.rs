@@ -210,6 +210,7 @@ impl Host for Recorder {
             stdout: b" one two \r\n\n".to_vec(),
             stderr: vec![0xff],
             status: 12,
+            stages: vec![(12, None)],
             duration: Duration::from_millis(123),
         })
     }
