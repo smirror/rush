@@ -193,6 +193,9 @@ impl Completer for Live {
             }
             return Ok((if names.is_empty() { pos } else { at }, names));
         }
+        if matches!(edit.redirect, Some(("<<<", _))) {
+            return Ok((pos, vec![]));
+        }
         let choices = if edit.redirect.is_some() {
             PATH
         } else {
@@ -371,7 +374,7 @@ impl Live {
             ..Edit::default()
         };
         let mut rest = command;
-        let mut explicit_input = false;
+        let mut input_kind = "null";
         let mut upstream = None;
         let mut required = None;
         let mut tokens = 0;
@@ -389,7 +392,7 @@ impl Live {
             tokens += 1;
             let at = offset + command.len() - rest.len();
             let op = [
-                "2>&1", "2>>", "2>", ">>", ">", "<", "&&", "||", "|", "&", ";", "\n", "\r",
+                "2>&1", "2>>", "2>", ">>", ">", "<<<", "<", "&&", "||", "|", "&", ";", "\n", "\r",
             ]
             .into_iter()
             .find(|op| rest.starts_with(op) && (edit.redirect.is_none() || !op.starts_with('2')));
@@ -410,8 +413,14 @@ impl Live {
                             .redirects
                             .push_str(" 2>&1（標準エラーを標準出力へ）");
                     }
-                    "2>>" | "2>" | ">>" | ">" | "<" => {
-                        explicit_input |= op == "<" && upstream.is_none();
+                    "2>>" | "2>" | ">>" | ">" | "<" | "<<<" => {
+                        if upstream.is_none() {
+                            match op {
+                                "<" => input_kind = "<file",
+                                "<<<" => input_kind = "bytes",
+                                _ => (),
+                            }
+                        }
                         edit.redirect = Some((op, at));
                     }
                     _ => {
@@ -441,6 +450,7 @@ impl Live {
                     edit.stage.overwrite |= matches!(op, ">" | "2>");
                     let effect = match op {
                         "<" => "読取",
+                        "<<<" => "バイト列入力",
                         ">>" | "2>>" => "追記",
                         _ => "上書き",
                     };
@@ -478,7 +488,7 @@ impl Live {
             }
         }
         if !tab && capture {
-            let input = if explicit_input { "<file" } else { "null" };
+            let input = input_kind;
             let limits = format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]");
             if let Some((end, _)) = edit
                 .summary

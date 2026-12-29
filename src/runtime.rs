@@ -12,7 +12,7 @@ use nix::{
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions},
-    io::{self, PipeReader, PipeWriter, Read},
+    io::{self, PipeReader, PipeWriter, Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command as Process, Stdio},
     sync::{Arc, Condvar, Mutex},
@@ -337,6 +337,7 @@ fn stage(
     if mode != Mode::Script {
         p.process_group(group.map_or(0, Pid::as_raw));
     }
+    let inherited = input.is_none();
     if let Some(reader) = input {
         p.stdin(reader);
     } else if mode.null_input(capture.is_some()) {
@@ -356,7 +357,7 @@ fn stage(
         Some(r)
     };
     if group.is_none() && mode == Mode::Foreground {
-        if let Some(pid) = prepare(&mut p, last && capture.is_none())? {
+        if let Some(pid) = prepare(&mut p, inherited && last && capture.is_none())? {
             return Ok((pid, next));
         }
     }
@@ -374,7 +375,16 @@ pub fn launch(
     prepare: impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<Job> {
     let mut children = Vec::new();
-    let mut input = None;
+    let (mut input, feed) = match &commands[0].bytes {
+        Some(crate::parser::ByteInput::Data(data)) => {
+            let (reader, writer) = io::pipe()?;
+            use nix::fcntl::{fcntl, FcntlArg, OFlag};
+            fcntl(writer.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+            (Some(reader), Some((writer, data.clone())))
+        }
+        Some(_) => return Err(io::Error::other("未解決の標準入力")),
+        None => (None, None),
+    };
     for (index, cmd) in commands.iter().enumerate() {
         let result = stage(
             process(cmd, env),
@@ -430,6 +440,30 @@ pub fn launch(
         }),
         Condvar::new(),
     ));
+    if let Some((mut writer, data)) = feed {
+        let done = progress.clone();
+        // Never wait for a reader on the launching thread. A descendant may
+        // inherit stdin even after all pipeline children have exited.
+        thread::spawn(move || {
+            use nix::poll::{poll, PollFd, PollFlags};
+            use std::os::fd::AsFd;
+            let mut rest = &data[..];
+            while !rest.is_empty() && !done.0.lock().unwrap().active.is_empty() {
+                match writer.write(rest) {
+                    Ok(0) => break,
+                    Ok(n) => rest = &rest[n..],
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let _ = poll(
+                            &mut [PollFd::new(writer.as_fd(), PollFlags::POLLOUT)],
+                            25u16,
+                        );
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
     let monitor = progress.clone();
     thread::spawn(move || reap(pgid, last, monitor, mode, by_pid));
     Ok(Job {

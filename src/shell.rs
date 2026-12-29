@@ -393,7 +393,10 @@ impl Shell {
             return Ok(output.status);
         }
         if plan.commands.iter().any(|c| builtin_name(&c.program)) {
-            if plan.commands.len() != 1 || plan.background || !plan.commands[0].redirects.is_empty()
+            if plan.commands.len() != 1
+                || plan.background
+                || plan.commands[0].bytes.is_some()
+                || !plan.commands[0].redirects.is_empty()
             {
                 return Err("組み込みコマンドは単独で使ってください".into());
             }
@@ -578,6 +581,18 @@ impl Shell {
             Ok(path)
         })?;
         for cmd in &mut resolved.commands {
+            use crate::parser::ByteInput;
+            if let Some(ByteInput::Name(token)) = &cmd.bytes {
+                let bytes = if let Some(name) = token.strip_prefix('$') {
+                    vars.bytes(name)?
+                } else {
+                    self.workspace
+                        .get(&token[1..])
+                        .ok_or_else(|| format!("unknown pin: {token}"))?
+                        .to_vec()
+                };
+                cmd.bytes = Some(ByteInput::Data(bytes.into()));
+            }
             vars.reject_function(&cmd.program)?;
             settings::expand(&self.settings.aliases, cmd);
             vars.reject_function(&cmd.program)?;

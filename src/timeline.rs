@@ -57,6 +57,9 @@ impl Timeline {
             }
             let _ = write!(label, "{name:?}");
             let last = i + 1 == plan.commands.len();
+            if c.bytes.is_some() {
+                source = "bytes";
+            }
             let mut dest = if !last {
                 "pipe"
             } else {

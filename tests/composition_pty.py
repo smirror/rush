@@ -55,7 +55,52 @@ printf 'capture:%s' $t
     print('PASS function/alias/path dispatch and capture, unsupported forms do not run')
 
 
+def byte_input(root):
+    data=bytes(range(256))*4096+b'\n'
+    (root/'data').write_bytes(data)
+    tool(root,'get',"echo once >> count; printf 'err\\000\\377\\n' >&2; exec /bin/cat data")
+    source='''let r = get
+cat <<< $r.stdout > one
+let t = cat <<< $r.stdout | cat
+pin-from saved t.stdout
+cat <<< @saved > two
+cat <<< $r.stderr > err
+let blank = true
+cat <<< $blank.stdout
+head -c 1 <<< $r.stdout
+'''
+    result=run(root,source)
+    assert result.returncode==0 and result.stdout.endswith(b'\0'),result
+    assert (root/'one').read_bytes()==(root/'two').read_bytes()==data
+    assert (root/'err').read_bytes()==b'err\0\xff\n' and (root/'count').read_text()=='once\n'
+    for bad in ['get < data <<< @saved','get <<< @saved < data','get | cat <<< @saved','get <<< @saved <<< @saved','get <<< @file:saved']:
+        assert run(root,bad).returncode and (root/'count').read_text()=='once\n'
+    tool(root,'hold','echo $$ > pid; echo WAITING; exec sleep 10')
+    def check(fd,command,until):
+        command('let r = cat data')
+        os.write(fd,b'./hold <<< $r.stdout\r')
+        until(b'WAITING')
+        os.write(fd,b'\x03')
+        until(b'%> ')
+        assert 'alive' in command('echo alive')
+        try:
+            os.kill(int((root/'pid').read_text()),0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError('reader not reaped')
+    session(str(root),check)
+    # A leaked pipe per early exit would exhaust this process's descriptor limit.
+    import resource
+    def limit():
+        resource.setrlimit(resource.RLIMIT_NOFILE,(48,48))
+    (root/'many').write_text('let r = cat data\n'+('head -c 1 <<< $r.stdout\n'*64))
+    p=subprocess.run([RUSH,'many'],cwd=root,env=dict(HOME=str(root),PATH='/usr/bin:/bin'),preexec_fn=limit,capture_output=True,timeout=12)
+    assert p.stdout==b'\0'*64 and p.returncode==0,p
+    print('PASS byte input: reuse, size, empty, conflicts, Ctrl-C, child and FD cleanup')
+
+
 if __name__=='__main__':
-    for test in [dispatch]:
+    for test in [dispatch,byte_input]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

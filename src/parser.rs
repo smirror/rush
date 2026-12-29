@@ -7,6 +7,12 @@ pub enum Redirect<T = String> {
     MergeError,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ByteInput {
+    Name(String),
+    Data(std::sync::Arc<[u8]>),
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Command<T = String> {
     pub program: T,
@@ -15,6 +21,7 @@ pub struct Command<T = String> {
     pub clipboard_request: bool,
     pub session_request: bool,
     pub redirects: Vec<Redirect<T>>,
+    pub bytes: Option<ByteInput>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -93,6 +100,7 @@ impl Pipeline<Word> {
                 });
             }
             commands.push(Command {
+                bytes: cmd.bytes,
                 clipboard_request,
                 session_request,
                 program,
@@ -268,6 +276,33 @@ pub fn parse(line: &str) -> Result<Vec<Pipeline<Word>>, ParseError> {
             {
                 if command.program.value.is_empty() {
                     return Err(Invalid("コマンド名が必要です"));
+                }
+                if input.peek() == Some(&'<') {
+                    if command.bytes.is_some() {
+                        return Err(Invalid("標準入力が競合しています"));
+                    }
+                    if input.clone().take(3).eq("<<<".chars()) {
+                        if !pipeline.commands.is_empty()
+                            || command
+                                .redirects
+                                .iter()
+                                .any(|r| matches!(r, Redirect::Input(_)))
+                        {
+                            return Err(Invalid("標準入力が競合しています"));
+                        }
+                        input.nth(2);
+                        skip_space(&mut input);
+                        let token = word(&mut input)?;
+                        if token.literal
+                            || !token.value.starts_with(['$', '@'])
+                            || token.value.len() < 2
+                            || token.value.starts_with("@file:")
+                        {
+                            return Err(Invalid("<<< には $r.stdout や @name を指定してください"));
+                        }
+                        command.bytes = Some(ByteInput::Name(token.value));
+                        continue;
+                    }
                 }
                 let stderr = input.peek() == Some(&'2');
                 command.redirects.push(redirect(&mut input, stderr)?);
