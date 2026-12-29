@@ -217,7 +217,40 @@ printf 'second\r\nlast' ''')
     print('PASS stream handshake, limits, boundary, producer errors and cancellation')
 
 
+def workflow(root):
+    names=['a b','c','d','e']
+    for name in names:
+        (root/name).write_bytes(b'b\na\na\n')
+    tool(root,'cat',r'''printf '%s\0' "$@" >> args
+exec /bin/cat "$@"''')
+    (root/'.rushrc').write_text('path prepend .\n')
+    pipeline='cat ...$files | sort'
+    definition='fn gather files {\n    '+pipeline+'\n}'
+    consumers='uniq <<< $r.stdout\nwc -l <<< $r.stdout'
+    (root/'list').write_bytes(b'a b\0c\0d\0e\0')
+    def check(fd,command,until):
+        command('let files = (./cat_list).paths0()')
+        direct=command(pipeline).replace('\r','')
+        assert direct.startswith('a\n'*8+'b\n'*4),direct
+        command(definition)
+        command('let r = gather files')
+        assert command('uniq <<< $r.stdout').replace('\r','').startswith('a\nb\n')
+        assert command('wc -l <<< $r.stdout').strip().split()[0]=='12'
+        os.write(fd,b'for row in stream lines rm -rf tmp {')
+        until('再帰削除'.encode())
+        until('1項目1 MiB'.encode())
+        os.write(fd,b'\x03')
+        until(b'\x1b[?2004l')
+        until(b'%> ')
+    tool(root,'cat_list','exec /bin/cat list')
+    session(str(root),check)
+    result=run(root,definition+'\nlet r = gather argv\n'+consumers,names)
+    assert result.returncode==0 and result.stdout.split()==[b'a',b'b',b'12'],result
+    assert (root/'args').read_bytes()==(root/'list').read_bytes()*3
+    print('PASS direct → captured function → argv script, same pipeline and argument bytes')
+
+
 if __name__=='__main__':
-    for test in [dispatch,byte_input,spread,compose,failure,stream]:
+    for test in [dispatch,byte_input,spread,compose,failure,stream,workflow]:
         with tempfile.TemporaryDirectory(prefix='rush-composition-') as home:
             test(Path(home))

@@ -489,7 +489,12 @@ impl Live {
         }
         if !tab && capture {
             let input = input_kind;
-            let limits = format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]");
+            let mut words = line.split_whitespace();
+            let limits = if words.next() == Some("for") && words.nth(2) == Some("stream") {
+                format!(" [逐次: stdin={input}, 1項目1 MiB]")
+            } else {
+                format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]")
+            };
             if let Some((end, _)) = edit
                 .summary
                 .char_indices()
