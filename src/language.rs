@@ -342,6 +342,18 @@ enum Statement {
 
 const LIMIT: usize = 32;
 
+// Preserve the first trailing separator if it is part of an escaped word.
+// Plain commands, try:, capture and block headers must pass the same bytes.
+fn trim_command(s: &str) -> &str {
+    let s = s.trim_start();
+    let end = s.trim_end();
+    if end.len() != s.len() && end.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
+        &s[..end.len() + s[end.len()..].chars().next().unwrap().len_utf8()]
+    } else {
+        end
+    }
+}
+
 // 実行前にブロック全体を組み立てる。戻り値の bool は `} else {` での終了。
 fn parse<'a>(
     lines: &mut impl Iterator<Item = (usize, &'a str)>,
@@ -354,7 +366,7 @@ fn parse<'a>(
     let mut body = Vec::new();
     while let Some((i, raw)) = lines.next() {
         let n = i + 1;
-        let line = raw.trim();
+        let line = trim_command(raw);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -385,14 +397,14 @@ fn parse<'a>(
                 if expr.trim().is_empty() {
                     return Err(error());
                 }
-                Statement::Let(checked_name(name.trim())?, expr.trim().into())
+                Statement::Let(checked_name(name.trim())?, trim_command(expr).into())
             }
             "if" | "for" | "fn" => {
                 let header = rest
                     .strip_suffix(" {")
                     .filter(|h| !h.is_empty())
-                    .ok_or_else(error)?
-                    .trim_end();
+                    .ok_or_else(error)?;
+                let header = trim_command(header);
                 let (inner, has_else) = parse(lines, depth + 1, head == "if")?;
                 let (name, args) = word(header);
                 match head {
