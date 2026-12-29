@@ -30,7 +30,10 @@ pub(super) fn open(
     line: &str,
     vars: &Variables,
 ) -> Result<Box<dyn Records>, String> {
-    let (plan, files) = shell.resolve(parser::capture(line)?, vars)?;
+    let (plan, files) = shell.resolve(
+        parser::capture(line, &|name| vars.has_function(name))?,
+        vars,
+    )?;
     if plan.commands.iter().any(builtin) {
         return Err("stream には外部パイプラインが必要です".into());
     }

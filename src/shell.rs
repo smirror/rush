@@ -325,7 +325,9 @@ impl Shell {
     }
 
     fn execute(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
-        for plan in parser::parse(line).map_err(|e| e.to_string())? {
+        for plan in
+            parser::parse_with(line, &|name| vars.has_function(name)).map_err(|e| e.to_string())?
+        {
             if self.exiting() {
                 break;
             }
@@ -675,8 +677,8 @@ impl Shell {
 mod stream;
 
 impl Host for Shell {
-    fn single_pipeline(&self, line: &str) -> bool {
-        parser::capture(line).is_ok()
+    fn single_pipeline(&self, line: &str, vars: &Variables) -> bool {
+        parser::capture(line, &|name| vars.has_function(name)).is_ok()
     }
 
     fn stream(
@@ -696,7 +698,7 @@ impl Host for Shell {
         self.execute(line, vars)
     }
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String> {
-        let plan = parser::capture(line)?;
+        let plan = parser::capture(line, &|name| vars.has_function(name))?;
         let (plan, inputs) = self.resolve(plan, vars)?;
         if plan.commands.iter().any(builtin) {
             return Err("組み込みの捕捉はできません。外部コマンドはパスを明示してください".into());

@@ -291,11 +291,16 @@ fn check_visits_unexecuted_branches_and_definitions() {
         ("fn f {\nlet r = spawn bad\n}", 2),
     ] {
         assert_eq!(
-            language::check(source, 0, |line, capture| if capture && line == "bad" {
-                Err("invalid".into())
-            } else {
-                Ok(())
-            }),
+            language::check(
+                source,
+                0,
+                |line, capture, _| if capture && line == "bad" {
+                    Err("invalid".into())
+                } else {
+                    Ok(())
+                },
+                &|_| false
+            ),
             Err(format!("{n} 行目: invalid"))
         );
     }

@@ -117,7 +117,10 @@ impl Hinter for Live {
                 };
                 let offset =
                     self.line_offset + buffer[..pos].bytes().filter(|&b| b == b'\n').count();
-                if let Err(reason) = crate::language::check(statement, offset, crate::parser::check)
+                if let Err(reason) =
+                    crate::language::check(statement, offset, crate::parser::check, &|name| {
+                        self.functions.contains(name)
+                    })
                 {
                     let safe = reason.replace(char::is_control, " ");
                     text = format!("{safe} {text}");
@@ -205,9 +208,10 @@ impl Completer for Live {
             // In (command).field, ')' is a language delimiter before shell
             // expansion. Only offer argument fields that cannot close it.
             if edit.capture
-                && crate::language::editing_command(current).is_some_and(|(command, _)| {
-                    current[..current.len() - command.len()].ends_with('(')
+                && crate::language::editing_command_with(current, &|name| {
+                    self.functions.contains(name)
                 })
+                .is_some_and(|(command, _)| current[..current.len() - command.len()].ends_with('('))
             {
                 names.retain(|name| !name.contains(')'));
             }
@@ -534,7 +538,9 @@ impl Live {
                 ..Edit::default()
             }));
         }
-        let Some((command, capture)) = crate::language::editing_command(line) else {
+        let Some((command, capture)) =
+            crate::language::editing_command_with(line, &|name| self.functions.contains(name))
+        else {
             return Ok(None);
         };
         // Never apply an edit to a prefix inside an already closed expression
@@ -629,7 +635,14 @@ impl Live {
                 }
                 rest = &rest[op.len()..];
             } else {
-                let (value, tail) = word(rest, at)?;
+                let atom = edit.redirect.is_none()
+                    && !edit.stage.quoted[0]
+                    && edit
+                        .stage
+                        .words
+                        .first()
+                        .is_some_and(|name| self.functions.contains(name));
+                let (value, tail) = word(rest, at, atom)?;
                 if tab && tail.is_empty() {
                     edit.prefix = rest;
                     break;
@@ -728,7 +741,7 @@ fn boundary(ch: char) -> bool {
 }
 
 // 未完成の単語では、閉じていない引用符または末尾の \ の位置を返す。
-fn word(input: &str, at: usize) -> Result<(String, &str), Issue> {
+fn word(input: &str, at: usize, atom: bool) -> Result<(String, &str), Issue> {
     // 長い通常語は 1 文字ずつ String に積まず、次の境界までまとめてコピーする。
     // ASCII の区切りと引用記号は UTF-8 の継続バイトに一致しない。
     if input.len() >= 64 {
@@ -763,6 +776,7 @@ fn word(input: &str, at: usize) -> Result<(String, &str), Issue> {
             (None, c) if boundary(c) => return Ok((value, &input[i..])),
             (None, '\'' | '"') => quote = Some((ch, at + i)),
             (Some((q, _)), c) if q == c => quote = None,
+            (Some(('"', _)), '\\') if atom => value.push(ch),
             (None | Some(('"', _)), '\\') => {
                 let (_, next) = chars
                     .next()
@@ -1287,13 +1301,13 @@ mod tests {
         let value = "猫".repeat(32);
         for suffix in ["", " | grep cat", ">out", "&&ls"] {
             assert_eq!(
-                word(&format!("{value}{suffix}"), 0).ok(),
+                word(&format!("{value}{suffix}"), 0, false).ok(),
                 Some((value.clone(), suffix))
             );
         }
-        assert!(word(&format!("{value}'"), 0).is_err());
+        assert!(word(&format!("{value}'"), 0, false).is_err());
         assert_eq!(
-            word(&format!("{value}\\ a"), 0).ok(),
+            word(&format!("{value}\\ a"), 0, false).ok(),
             Some((format!("{value} a"), ""))
         );
     }
