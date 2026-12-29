@@ -20,9 +20,9 @@
 
 Tab 中央値1.7865 ms、IQR .2564 ms。
 
-### 検証版（3546b4861a49ac4daaf44a5252bc9c8516155bb7）
+### 監査前の検証版（3546b4861a49ac4daaf44a5252bc9c8516155bb7）
 
-同じ `tools/bench_gate.py`、既定の release 実行ファイルで測定した。3セットの中央値は **3.819833 / 3.879333 / 3.561708 ms**、全体 **3.762583 ms**。すべて4 ms以下。[全サンプル](final-3546b48.tsv)を用いて各セット61件と全体183件の中央値を ns 単位でも再計算した。最終測定後、配布物内の macOS バイナリが測定したファイルとバイト単位で同一であることも確認した。
+同じ `tools/bench_gate.py`、既定の release 実行ファイルで測定した。3セットの中央値は **3.819833 / 3.879333 / 3.561708 ms**、全体 **3.762583 ms**。すべて4 ms以下。[全サンプル](final-3546b48.tsv)を用いて各セット61件と全体183件の中央値を ns 単位でも再計算した。この測定後、同版の配布物内の macOS バイナリが測定したファイルとバイト単位で同一であることも確認した。
 
 |183回|起動|初字|外部|編集512|
 |---|---|---|---|---|
@@ -49,7 +49,7 @@ Tab 1.2973 ms（IQR .0594）。基準との中央値差は起動 −.391917、�
 - 83ab2cf の `tools/regression.py` は macOS 82件、Linux 81件、両OSの全12 PTY合格。初回ブロック観測はそれぞれ305.1 / 13.7 ms（単発、OS間の性能比較用ではない）。`wait4` の1 / 32 MiB処理時のピークは macOS 4528 / 4528 KiB、Linux 41632 / 41632 KiB。OSの高水位には exec 前の起動元プロセスも影響し得る。同一環境での差を判定した。`tools/check_composition.py` で79ac004と現行の引数・入力2列・出力2列（10 / 24 / 24 / 4 / 9バイト）が一致。ガイドの8ブロックも両ビルドで `--check` と実行を確認した。
 - 追加試験では、関数段内部の逐次送信側が別グループに残り、cancel が自然終了まで3.239秒待つこと、通常の前景パイプでも Ctrl+C 後に子が残ることを再現した。`3f2f912`、`bddbb4a` で管理用のパイプの正常解放と所有者消失を区別し、前景の関数パイプにも管理対象を残す。`tests/functions_pty.py` に入れ子の送信側・本文・spawn と前景端末読み取りを追加。SIGINTを無視する子のPID消失と、12秒の自然終了を待たず次入力に戻ることを検査する。
 
-## 最終回帰・配布（3546b48）
+## 監査前の回帰・配布（3546b48）
 
 - macOS arm64: `python3 -B tools/regression.py`。fmt、check、Clippy（警告はエラー）、Rust 82件（38+4+7+16+9+8）。Linux aarch64: `python3 -B tools/linux_regression.py --without-lints --package`。通信なし、`rust:bookworm`（`sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d`、Rust 1.100.1）、check と Rust 81件。差は macOS 専用のペーストボード試験。Linux 最小イメージにない rustfmt / Clippy は macOS で検査した。
 - 両OSとも debug / release ビルド、各版で旧・新集計スクリプトの実行とバイト照合、debugで全12 PTY（automation、binary、composition、daily、functions、interactive、jobs、language、large、live、results、workspace）が合格。高負荷時には macOS の並行単体試験で live 3件、別の回で composition PTY が失敗した。時間制限は緩めず自動化の単体試験を直列化し、両OSの全工程を通した。
@@ -63,4 +63,33 @@ Tab 1.2973 ms（IQR .0594）。基準との中央値差は起動 −.391917、�
 
 ## 公開範囲
 
-公開対象は `smirror/rush` の `refs/heads/main`。`8a57ff4..3546b48` は従来の50件と今回の13件。Issue [#18](automation-verification.md) の7項目、[#19](composition-verification.md) の6項目に加え、上記変更、テスト、CI、配布手順を含む。以降の検証記録のみの差分は実装・測定実行ファイルを変更しない。実設定変更、バイナリ公開、タグ追加、他ブランチ更新は行わない。
+公開対象は `smirror/rush` の `refs/heads/main`。`8a57ff4..3546b48` は従来の50件と今回の13件。Issue [#18](automation-verification.md) の7項目、[#19](composition-verification.md) の6項目に加え、上記変更、テスト、CI、配布手順を含む。実設定変更、バイナリ公開、タグ追加、他ブランチ更新は行わない。
+
+### 最初の公開と CI 用試験修正
+
+- `8a57ff4..3232db8` の64コミット・48パス、途中の版を含め236個の blob を照合。先行50件を含め非公開パス、ローカルデータ、認証情報の混入を検査した。GitHub の認証ユーザー・所有者が `smirror`、書き込み権限あり、push先が `https://github.com/smirror/rush` の1件、対象が `refs/heads/main` と確認。通常 push 後の `git ls-remote` と GitHub の ref はどちらも `3232db8b0831de2e1983b710f475541bde7db56b`。その後 [#18 の7項目](https://github.com/smirror/rush/issues/18#issuecomment-8175316730) と [#19 の6項目](https://github.com/smirror/rush/issues/19#issuecomment-8175317532) の完了内容を記載し両方 CLOSED / COMPLETED を確認した。
+- [最初のCI](https://github.com/smirror/rush/actions/runs/52455602137) の Ubuntu で `printf` が10万桁の幅指定を拒否。`7f77df6` は `src/navigation.rs` の `#[cfg(test)]` 内だけで、同じ10万バイトを `dd` で供給した。[次のCI](https://github.com/smirror/rush/actions/runs/52455998793) では Ubuntu の PATH 補完試験が失敗。`bdad131` は `tests/daily_pty.py` のみ。printenv への別名シンボリックリンクに依存せず実行名を固定した。変更ごとに単一ファイルの差分・親 SHA・所有者・push 権限・URL・リモートの更新前 main を確認して通常 push した。`git ls-remote` と GitHub API の照合結果は順に `7f77df69fb52b4c62f028fa09178578f07dff51c`、`bdad1311328b6d4c4db561dc0e4a7b9c17c56d28`。両 Issue とも再取得で closed / completed。
+- `bdad131` で macOS 82件・Linux 81件とそれぞれ PTY 12本、debug/release の集計を再実行して合格。macOS の release 両バイナリは3546b48の配布物とバイト一致。[GitHub Actions 52456346159](https://github.com/smirror/rush/actions/runs/52456346159) も macOS・Ubuntu とも success。
+
+## 第1回監査後の最終実装（b3cddf3352b617268500d67d13036775d241c349）
+
+1. `f > existing` で実行すると内容が変わるのに、確定前は関数の説明だけだった。`pin p cat | f` も「結果を固定」と表示され実行時は全段拒否だった。`src/live.rs` で関数本体の不明な作用と、適用される転送を分離した。pin の判定はパイプ全体で保持し、後段が外部以外なら実行不可と表示する。`&&` / `||` でリセットする。
+2. `sed -e's/i/x/' data` は `iii` を読み `xii` を出力するだけなのに「直接編集」と警告した。`src/live/definitions.rs` で `-e` / `-f` の連結値・次語と長いオプションの値を分離し、警告と作用説明で同じ判定を使う。未知の引数中の文字をフラグとして扱わない。転送の警告は独立。
+3. `tests/functions_pty.py::preview` で未確定中の内容保全と起動印なし、確定後の上書きと追記、別名・中間段を含む pin 拒否と全段未起動、sed の出力と元ファイルの不変を照合。既知・未知・引数消費、chmod / rm / find の未実行反例も確認した。短い時間判定を含む単体試験が開発中1回失敗、個別再検査と両OSの最終回帰は合格。
+
+### 監査後の起動再判定
+
+[全標本](gate-b3cddf3.tsv)。同じ条件で61回×3セットの起動中央値は **3.669875 / 3.817792 / 3.449875 ms**。183回全体も **3.644834 ms** で判定4か所すべて合格。単位 ms、中央値 / IQR / p95。
+
+|183回|起動|初字|外部|編集512|
+|---|---|---|---|---|
+|rush|3.644834 / .589020 / 4.343546|.021833 / .004250 / .032891|.967000 / .120792 / 1.217667|.035917 / .006000 / .049208|
+|Bash|4.632250 / .610770 / 5.306942|.011625 / .002439 / .018625|1.786000 / .225333 / 2.105562|.084959 / .008688 / .103921|
+
+Tab 1.5061（IQR .0729）。対 5d39f7d で起動中央値 −.509666、IQR は +.204604。Bash も高速であり、効果量を実装だけに帰属させない。p95 は依然4 ms超。
+
+### 監査後の両OS回帰と配布物
+
+- `tools/regression.py`（macOS）: fmt、全ターゲットの check と Clippy、Rust 82件、全12 PTY 合格。`tools/linux_regression.py --without-lints --package`（同一 Linux イメージ）: check、Rust 81件、全12 PTY 合格。両方で debug / release のビルドと集計のバイト照合、追加した未確定表示と実行結果の試験も合格。9,437,194 B×2一致、初回観測 macOS 35.0 / Linux 5.1 ms、1/32 MiB のピーク macOS 4048 / 4064、Linux 41532 / 41532 KiB。試験コンテナと一時コピー残数0。
+- `target/dist/rush-b3cddf3352b6-macos-arm64.tar.gz` SHA-256 `5b40f26a934e0631a4d9c2f1a1498ed493fd6de4c582daee42e579e5db024b1f`、`rush-b3cddf3352b6-linux-aarch64.tar.gz` SHA-256 `0351f25405b0ed08afdff8c1c6f6280b49b6d2442de577f532aec77d8c8d85a4`。両方で展開先から移行・集計・関数段の検査と実行、チェックサム照合に合格。
+- 実装と記録を区別するため、最終公開の直前・直後の照合（対象範囲、push、リモート SHA、Issue、CI）はコミット自身の SHA を埋め込まずローカル `target/verification/` に保存する。同じ場所に `b3cddf3-macos.txt` と `b3cddf3-linux.txt` の回帰記録がある。
