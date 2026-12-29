@@ -82,7 +82,7 @@ pub struct Job {
     mode: Mode,
     pub label: String,
     progress: Monitor,
-    guard: Option<std::process::ChildStdin>,
+    guard: Option<Arc<std::process::ChildStdin>>,
 }
 
 /// Each child publishes exactly one terminal event. Readers need not retain
@@ -415,19 +415,27 @@ pub fn launch(
         Some(_) => return Err(io::Error::other("未解決の標準入力")),
         None => (None, None),
     };
-    // A producer or byte consumer may transfer its pipes and exit. For a
-    // private capture group, retain a signal target until the readers see
-    // EOF, even if the original processes have all been reaped.
-    let guarded_capture = capture.is_some() && feed.is_some() && !mode.shared();
-    let (guard_pid, guard) = if mode == Mode::Stream || guarded_capture {
-        let mut child = Process::new(std::env::current_exe()?)
+    // Every shell-owned pipe endpoint holds a lease on the private group.
+    // A grandchild can keep any subset of stdin/stdout/stderr after all
+    // stages exit. Releasing one direction must not strand the others.
+    let guarded = !mode.shared() && (capture.is_some() || feed.is_some());
+    let (guard_pid, guard) = if guarded {
+        let mut helper = Process::new(std::env::current_exe()?);
+        helper
             .arg(STREAM_GUARD)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()?;
-        (Some(Pid::from_raw(child.id() as i32)), child.stdin.take())
+            .process_group(0);
+        if mode == Mode::Foreground && capture.is_none() {
+            // This helper, not the first stage, is now the group leader.
+            prepare(&mut helper, false)?;
+        }
+        let mut child = helper.spawn()?;
+        (
+            Some(Pid::from_raw(child.id() as i32)),
+            child.stdin.take().map(Arc::new),
+        )
     } else {
         (None, None)
     };
@@ -494,6 +502,7 @@ pub fn launch(
     ));
     if let Some((mut writer, data)) = feed {
         let done = progress.clone();
+        let input_lease = guard.clone();
         // Never wait for a reader on the launching thread. A descendant may
         // inherit stdin even after all pipeline children have exited.
         thread::spawn(move || {
@@ -516,6 +525,7 @@ pub fn launch(
                 }
             }
             drop(writer);
+            drop(input_lease);
             let mut progress = done.0.lock().unwrap();
             progress.feeding = false;
             if progress.active.is_empty() {
@@ -532,7 +542,9 @@ pub fn launch(
         mode,
         label: label.to_owned(),
         progress,
-        guard,
+        // Stream/collect own the reading side; without it only the feeder
+        // may hold the lease (otherwise Job::wait would await its own drop).
+        guard: if capture.is_some() { guard } else { None },
     })
 }
 
@@ -585,7 +597,7 @@ impl Capture {
             Some(&(stdout, Some(stderr))),
             |_, _| Ok(None),
         )?;
-        let guard = job.guard.take().map(Arc::new);
+        let guard = job.guard.take();
         Ok(Self {
             job,
             start,

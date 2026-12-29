@@ -667,6 +667,7 @@ impl Stage {
             _ if self.dynamic.is_some() && command != "rm" => {
                 format!("{command}: 展開前のため作用・出力型は不明")
             }
+            _ if !self.understood_options() => format!("{command}: オプションの作用・出力型は不明"),
             "rm" | "chmod" => {
                 let recursive = flags.iter().any(|s| {
                     s == "--recursive"
@@ -773,6 +774,36 @@ mod tests {
             ("tee log", "表示と上書き", "表示と追記"),
             ("tee -a log", "表示と追記", "表示と上書き"),
             ("tee -ia log", "表示と追記", "表示と上書き"),
+            ("gzip -t report.gz", "整合性検査", "ファイル変更"),
+            ("gzip --test report.gz | jq .", "整合性検査", "型注意:"),
+            ("gzip --list report.gz", "圧縮情報を表示", "ファイル変更"),
+            (
+                "gzip --unknown report.gz",
+                "オプションの作用・出力型は不明",
+                "ファイル変更",
+            ),
+            (
+                "gzip -ct report.gz | jq .",
+                "オプションの作用・出力型は不明",
+                "型注意:",
+            ),
+            (
+                "gzip report.gz -t",
+                "オプションの作用・出力型は不明",
+                "ファイル変更",
+            ),
+            ("gzip -dc report.gz", "展開出力", "ファイル変更"),
+            ("gunzip -t report.gz", "整合性検査", "展開"),
+            (
+                "sort --unknown | wc",
+                "オプションの作用・出力型は不明",
+                "[テキスト]",
+            ),
+            (
+                "ls | grep --unknown abc",
+                "オプションの作用・出力型は不明",
+                "[テキスト]",
+            ),
             ("tee --append log", "表示と追記", "表示と上書き"),
             ("tee -- --append", "表示と上書き", "表示と追記"),
             ("tee --unknown log", "書き込み方法は不明", "表示と上書き"),

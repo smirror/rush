@@ -210,6 +210,46 @@ impl Stage {
                 .iter()
                 .any(|s| matches!(s.as_str(), "--stdout" | "--to-stdout"))
     }
+    // A fallback description is only valid for options we understand.
+    // Use the same gate for action, output and downstream diagnostics.
+    pub(super) fn understood_options(&self) -> bool {
+        match self.executable() {
+            "gzip" | "gunzip" => self.gzip_opts() || self.gzip_inspect().is_some(),
+            "jq" => self.jq_opts(),
+            "sort" => self.opts("rfnou", &["--reverse", "--numeric-sort"]),
+            "uniq" => self.opts("cdiu", &["--count", "--repeated", "--unique"]),
+            "wc" => self.opts("l", &["--lines"]),
+            "grep" | "rg" => self.opts("ivncEwFxrR", &["--ignore-case", "--line-number"]),
+            "ls" => self.opts("alARh1dtSFr", &["--all"]),
+            "cat" => self.opts("nbsvET", &["--number"]),
+            "chmod" => self.opts("Rfv", &["--recursive"]),
+            "mkdir" => self.opts("p", &["--parents"]),
+            "cp" | "mv" => self.opts("ariRfpv", &["--recursive"]),
+            "head" => self.opts("nc", &["--lines"]),
+            "tail" => self.opts("fncF", &["--lines", "--follow"]),
+            "sed" => self.opts("ineEr", &["--in-place"]),
+            // Dedicated parsers, literal arguments and possibility statements
+            // do not rely on a default mode. Other commands need an explicit
+            // option rule before we claim their ordinary action.
+            "rm" | "tee" | "find" | "git" | "curl" | "tar" | "awk" | "tr" | "cut" | "echo"
+            | "printf" | "alias" | "env" | "printenv" => true,
+            _ => self.opts("", &[]),
+        }
+    }
+    fn gzip_inspect(&self) -> Option<&'static str> {
+        let long = |name| self.operands().0.iter().any(|s| s == name);
+        if (self.flag('t') || long("--test"))
+            && self.opts("tqv", &["--test", "--quiet", "--verbose"])
+        {
+            Some("gzip 整合性検査")
+        } else if (self.flag('l') || long("--list"))
+            && self.opts("lqv", &["--list", "--quiet", "--verbose"])
+        {
+            Some("gzip 圧縮情報を表示")
+        } else {
+            None
+        }
+    }
     fn tee_effect(&self) -> &'static str {
         let (flags, paths) = self.operands();
         let unknown = "tee: 書き込み方法は不明";
@@ -256,7 +296,7 @@ impl Stage {
         )
     }
     pub(super) fn output(&self) -> Stream {
-        if self.dynamic.is_some() || !self.redirects.is_empty() {
+        if self.dynamic.is_some() || !self.understood_options() || !self.redirects.is_empty() {
             return Stream::Unknown;
         }
         match self.executable() {
@@ -286,7 +326,7 @@ impl Stage {
         }
     }
     pub(super) fn check(&self, upstream: Stream) -> &'static str {
-        if self.dynamic.is_some() || !self.redirects.is_empty() {
+        if self.dynamic.is_some() || !self.understood_options() || !self.redirects.is_empty() {
             return "";
         }
         let (flags, args) = self.operands();
@@ -407,16 +447,26 @@ impl Stage {
             "touch" => "作成または時刻変更".into(),
             "tee" => self.tee_effect().into(),
             "find" => return "検索・オプションにより実行/削除".into(),
-            "sed" if flag('i') => return "ファイルを直接編集".into(),
+            "sed" if flag('i') || flags.iter().any(|s| s == "--in-place") => {
+                return "ファイルを直接編集".into()
+            }
             "sort" if flag('o') => "並べ替えて書き込み".into(),
             "sort" if flag('r') => "逆順に並べ替え".into(),
             "sort" => "並べ替え".into(),
-            "wc" if flag('l') => "行数を数える".into(),
+            "wc" if flag('l') || flags.iter().any(|s| s == "--lines") => "行数を数える".into(),
             "wc" => "行・単語・バイト数".into(),
-            "gzip" if self.decompress() => "gzip 展開・ファイル変更の可能性".into(),
-            "gzip" if self.stdout() || args.is_empty() => "gzip 圧縮出力".into(),
-            "gzip" => "gzip 圧縮・ファイル変更".into(),
-            "gunzip" => "gzip 展開".into(),
+            "gzip" | "gunzip" => {
+                let to_stdout = self.stdout() || args.is_empty() || args.iter().all(|s| s == "-");
+                let decompress = command == "gunzip" || self.decompress();
+                self.gzip_inspect()
+                    .unwrap_or(match (decompress, to_stdout) {
+                        (true, true) => "gzip 展開出力",
+                        (true, false) => "gzip 展開・ファイル変更の可能性",
+                        (false, true) => "gzip 圧縮出力",
+                        (false, false) => "gzip 圧縮・ファイル変更の可能性",
+                    })
+                    .into()
+            }
             "head" => "先頭を読む".into(),
             "tail" if flag('f') => "末尾を追跡・待機".into(),
             "tail" => "末尾を読む".into(),

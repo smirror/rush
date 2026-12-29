@@ -85,7 +85,7 @@ def collisions(root):
 
 
 def provenance(root):
-    for name in ['wrong','jq','tee','consume']:
+    for name in ['wrong','jq','tee','consume','gzip']:
         tool(root,name,'echo '+name+' >> launched')
     for line,values in [
         ('pin p ...$argv',['wrong']),
@@ -110,6 +110,9 @@ def provenance(root):
         command("let flag = ++ '--' 'append'")
         command('alias save tee $flag')
         command("alias unsure='tee --unknown'")
+        command("let flag = ++ '-' 't'")
+        command('alias verify gzip $flag')
+        command("alias inspect='gzip --unknown'")
         command('fn sample {\nconsume <<< @rows\n}')
         for line,expected,forbidden in [
             ('tee log','表示と上書き','表示と追記'),
@@ -120,6 +123,12 @@ def provenance(root):
             ('unsure log','書き込み方法は不明','表示と上書き'),
             ('tee log --append','書き込み方法は不明','表示と上書き'),
             ('tee -- --append','表示と上書き','表示と追記'),
+            ('gzip -t report.gz','整合性検査','ファイル変更'),
+            ('verify report.gz','整合性検査','ファイル変更'),
+            ('gzip -c report | jq .','型注意: gzip','整合性検査'),
+            ('verify report.gz | jq .','整合性検査','型注意:'),
+            ('gzip --unknown report.gz','オプションの作用・出力型は不明','ファイル変更'),
+            ('inspect report.gz | jq .','オプションの作用・出力型は不明','型注意:'),
             ('tee ...$opts log','作用・出力型は不明','表示と上書き'),
             ('write ...$opts log','作用・出力型は不明','表示と上書き'),
             ('jq . | jq .','[JSON]','作用・出力型は不明'),
@@ -270,7 +279,16 @@ for _ in range(200):
     if os.getppid()!=parent: break
     time.sleep(.005)
 time.sleep(.1)
-if sys.argv[1]=='wait':
+if sys.argv[1] in ['wait','input','output','error']:
+    if sys.argv[1]=='input':
+        os.close(1)
+        os.close(2)
+    elif sys.argv[1]=='output':
+        os.close(0)
+        os.close(2)
+    elif sys.argv[1]=='error':
+        os.close(0)
+        os.close(1)
     Path('group').write_text(f'{parent} {os.getpid()} {os.getpgrp()}')
     with open('/dev/tty','wb') as tty: tty.write(b'HANDOFF\\\\n')
     time.sleep(9)
@@ -299,16 +317,25 @@ else:
             assert command('wc -c <<< $copy.stdout').strip().split()[0]==str(count)
             command('cat <<< $copy.stdout > received')
             assert (root/'received').read_bytes()==data[:count]
-        for background in [False,True]:
-            if background:
-                command('let job = spawn ./handoff wait <<< $r.stdout')
+        for mode in ['output','error']:
+            command('fn hold_'+mode+' {\n./handoff '+mode+'\n}')
+        from itertools import product
+        sources=['./handoff wait <<< $r.stdout','./handoff input <<< $r.stdout','hold_output','hold_error']
+        checks=list(product(['capture','cancel'],sources))
+        # EOF on stream stdout must not release the group if stdin is blocked.
+        checks.append(('stream','./handoff input <<< $r.stdout'))
+        for action,source in checks:
+            if action=='cancel':
+                command('let job = spawn '+source)
+            elif action=='stream':
+                os.write(fd,('for x in stream lines '+source+' {\nlet y = $x\n}\r').encode())
             else:
-                os.write(fd,b'let r = ./handoff wait <<< $r.stdout\r')
+                os.write(fd,('let r = '+source+'\r').encode())
             until(b'HANDOFF')
             direct,descendant,group=map(int,(root/'group').read_text().split())
             gone(direct)
             os.kill(descendant,0)
-            if background:
+            if action=='cancel':
                 command('cancel job')
             else:
                 os.write(fd,b'\x03')
@@ -317,7 +344,7 @@ else:
             gone(group)
             assert command('wc -c <<< $r.stdout').strip().split()[0]==str(len(data))
     session(str(root),check)
-    print('PASS inherited byte stdin: delayed 1048577 B, early 1 B, Ctrl-C and cancel after parent exit')
+    print('PASS inherited pipes: delayed 1048577 B, early 1 B, Ctrl-C and cancel × all/stdin/stdout/stderr + stream stdin')
 
 
 def spread(root):
