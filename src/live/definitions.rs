@@ -188,28 +188,108 @@ impl Stage {
         action
     }
 
+    pub(super) fn redirect_warning(&self) -> Option<&'static str> {
+        self.overwrite.then_some("[警告: 上書き] ")
+    }
+
+    // rm has no short options taking values in our supported subset. Do not
+    // search arbitrary strings for an option letter. A separate, unambiguous
+    // -r remains worth warning about even with other unknown arguments.
+    fn removal_flag(&self, c: char) -> bool {
+        self.operands().0.iter().any(|s| {
+            s.strip_prefix('-')
+                .is_some_and(|s| s.chars().all(|ch| "ifrvRd".contains(ch)) && s.contains(c))
+        })
+    }
+
+    pub(super) fn recursive(&self) -> bool {
+        match self.executable() {
+            "rm" => {
+                self.removal_flag('r')
+                    || self.removal_flag('R')
+                    || self.operands().0.iter().any(|s| s == "--recursive")
+            }
+            "chmod" if self.understood_options() => {
+                self.flag('R') || self.operands().0.iter().any(|s| s == "--recursive")
+            }
+            _ => false,
+        }
+    }
+
+    // -e and -f consume the rest of a cluster or the next word, even if it
+    // looks like another option. Never inspect the script, file or suffix.
+    fn sed_in_place(&self) -> Option<bool> {
+        let mut words = self.words[1..].iter();
+        let mut in_place = false;
+        while let Some(word) = words.next() {
+            match word.as_str() {
+                "--" => break,
+                "--in-place" => in_place = true,
+                "--expression" | "--file" => {
+                    words.next()?;
+                }
+                "--quiet" | "--silent" | "--regexp-extended" => (),
+                s if s.starts_with("--in-place=") => in_place = true,
+                s if s.starts_with("--expression=") || s.starts_with("--file=") => (),
+                s if s.starts_with("--") => return None,
+                s if s.starts_with('-') && s != "-" => {
+                    let mut flags = s[1..].chars();
+                    while let Some(flag) = flags.next() {
+                        match flag {
+                            'n' | 'E' | 'r' => (),
+                            'i' => {
+                                in_place = true;
+                                break;
+                            }
+                            'e' | 'f' => {
+                                if flags.as_str().is_empty() {
+                                    words.next()?;
+                                }
+                                break;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => {
+                    if words.any(|s| s.starts_with('-') && s != "-") {
+                        return None;
+                    }
+                    break;
+                }
+            }
+        }
+        Some(in_place)
+    }
+
     pub(super) fn warnings(&self) -> impl Iterator<Item = &'static str> {
         let (flags, args) = self.operands();
         let long = |flag: &str| flags.iter().any(|s| s == flag);
         let risk = match self.executable() {
-            "rm" if self.flag('r') || self.flag('R') || long("--recursive") => {
-                Some("[警告: 再帰削除] ")
-            }
-            "rm" if self.flag('f')
+            "rm" if self.recursive() => Some("[警告: 再帰削除] "),
+            "rm" if self.removal_flag('f')
                 || long("--force")
                 || long("--interactive=never")
                 || args.iter().any(|s| s.contains(['*', '?']) || s == "/") =>
             {
                 Some("[警告: 削除対象を確認] ")
             }
-            "chmod" if self.flag('R') || long("--recursive") => Some("[警告: 再帰権限変更] "),
-            "find" if self.words.iter().any(|s| s == "-delete") => Some("[警告: 検索結果を削除] "),
-            "sed"
-                if self.flag('i')
-                    || flags
+            "chmod" if self.dynamic.is_none() && self.recursive() => Some("[警告: 再帰権限変更] "),
+            "find"
+                if self.dynamic.is_none()
+                    && self.words[1..]
                         .iter()
-                        .any(|s| s == "--in-place" || s.starts_with("--in-place=")) =>
+                        .find(|s| s.starts_with('-'))
+                        .is_some_and(|s| s == "-delete") =>
             {
+                Some("[警告: 検索結果を削除] ")
+            }
+            // In a longer expression -delete may itself be an operand.
+            // Keep the risk visible without asserting an action.
+            "find" if self.words[1..].iter().any(|s| s == "-delete") => {
+                Some("[注意: -delete の位置と意味を確認] ")
+            }
+            "sed" if self.dynamic.is_none() && self.sed_in_place() == Some(true) => {
                 Some("[警告: 直接編集] ")
             }
             "git"
@@ -225,8 +305,7 @@ impl Stage {
             }
             _ => None,
         };
-        risk.into_iter()
-            .chain(self.overwrite.then_some("[警告: 上書き] "))
+        risk.into_iter().chain(self.redirect_warning())
     }
 
     // Global Git options may consume a word which itself looks like a verb.
@@ -321,7 +400,7 @@ impl Stage {
             "mkdir" => self.opts("p", &["--parents"]),
             "head" => self.opts("", &[]),
             "tail" => self.opts("fF", &["--follow", "--follow=name", "--follow=descriptor"]),
-            "sed" => self.opts("inEr", &["--in-place"]),
+            "sed" => self.sed_in_place().is_some(),
             // Dedicated parsers, literal arguments and possibility statements
             // do not rely on a default mode. Other commands need an explicit
             // option rule before we claim their ordinary action.
@@ -560,9 +639,7 @@ impl Stage {
             "touch" => "作成または時刻変更".into(),
             "tee" => self.tee_effect().into(),
             "find" => return "検索・オプションにより実行/削除".into(),
-            "sed" if flag('i') || flags.iter().any(|s| s == "--in-place") => {
-                return "ファイルを直接編集".into()
-            }
+            "sed" if self.sed_in_place() == Some(true) => return "ファイルを直接編集".into(),
             "sort" if self.file_result() => "並べ替えてファイルへ書き込み指定".into(),
             "uniq" if self.file_result() => "重複処理結果のファイル書き込み指定".into(),
             "sort" if flag('r') => "逆順に並べ替え".into(),

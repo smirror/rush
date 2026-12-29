@@ -266,6 +266,9 @@ struct Edit<'a> {
     capture: bool,
     indirect_input: bool,
     pending_bindings: bool,
+    // Start of the current pin pipeline in the summary. A later ineligible
+    // stage invalidates the whole launch, not just the final command.
+    pin_start: Option<usize>,
     prefix: &'a str,
 }
 
@@ -329,10 +332,29 @@ impl Live {
             return Stream::Unknown;
         }
         let mut decision = self.decision(name);
+        if let Some(start) = edit.pin_start {
+            if decision.target != Target::External {
+                edit.summary.truncate(start);
+                edit.summary
+                    .push_str("pin: 全段が外部コマンドの場合のみ・実行不可");
+                return Stream::Unknown;
+            }
+        }
         if decision.target == Target::Function && decision.replacement.is_none() {
+            if edit.stage.quoted[0] {
+                edit.summary.push_str("関数名は直接指定が必要・実行不可");
+                return Stream::Unknown;
+            }
             edit.indirect_input |= upstream.is_none();
-            edit.summary
-                .push_str(&format!("関数 {name:?}（外部へ代行なし・作用不明）"));
+            // Only the function body is unknown. Redirections are applied
+            // to the stage before it starts, independent of its name.
+            if let Some(warning) = edit.stage.redirect_warning() {
+                edit.summary.push_str(warning);
+            }
+            edit.summary.push_str(&format!(
+                "関数 {name:?}（外部へ代行なし・作用不明）{}",
+                edit.stage.redirects
+            ));
             return Stream::Unknown;
         }
         if name.contains('/') && self.functions.contains(edit.stage.executable()) {
@@ -346,6 +368,7 @@ impl Live {
             && edit.stage.words[0] == "pin"
             && edit.stage.words.len() >= 3;
         let inner_alias = if pin {
+            edit.pin_start = Some(edit.summary.len());
             if edit.stage.dynamic.is_some_and(|i| i < 3) {
                 edit.summary.push_str("pin: 展開前のため実行先・作用不明");
                 return Stream::Unknown;
@@ -536,6 +559,9 @@ impl Live {
                                 edit.pending_bindings = true;
                             }
                             upstream = (op == "|").then_some(output);
+                            if upstream.is_none() {
+                                edit.pin_start = None;
+                            }
                             edit.summary.push_str(&format!(" {op} "));
                         }
                         edit.stage = Stage::default();
@@ -745,18 +771,14 @@ impl Stage {
 
     fn explain(&self) -> String {
         let command = self.executable();
-        let (flags, args) = self.operands();
+        let (_, args) = self.operands();
         let mut text = match command {
             _ if self.dynamic.is_some() && command != "rm" => {
                 format!("{command}: 展開前のため作用・出力型は不明")
             }
             _ if !self.understood_options() => format!("{command}: オプションの作用・出力型は不明"),
             "rm" | "chmod" => {
-                let recursive = flags.iter().any(|s| {
-                    s == "--recursive"
-                        || (!s.starts_with("--")
-                            && (s.contains('R') || (command == "rm" && s.contains('r'))))
-                });
+                let recursive = self.recursive();
                 let scope = if recursive { "再帰" } else { "" };
                 let (action, targets) = match (command, args.split_first()) {
                     ("rm", _) => (self.removal().to_owned(), args),
