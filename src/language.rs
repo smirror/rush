@@ -278,6 +278,11 @@ fn parse<'a>(
             return Ok((body, true));
         }
         let error = || format!("{n} 行目: 構文エラー: {line}");
+        let checked_name = |name: &str| {
+            identifier(name)
+                .map(str::to_owned)
+                .map_err(|e| format!("{n} 行目: {e}"))
+        };
         let (head, rest) = word(line);
         let stmt = match head {
             "let" => {
@@ -285,7 +290,7 @@ fn parse<'a>(
                 if expr.trim().is_empty() {
                     return Err(error());
                 }
-                Statement::Let(identifier(name.trim())?.into(), expr.trim().into())
+                Statement::Let(checked_name(name.trim())?, expr.trim().into())
             }
             "if" | "for" | "fn" => {
                 let header = rest
@@ -309,7 +314,7 @@ fn parse<'a>(
                         if keyword != "in" || expr.is_empty() {
                             return Err(error());
                         }
-                        Statement::For(identifier(name)?.into(), expr.into(), inner)
+                        Statement::For(checked_name(name)?, expr.into(), inner)
                     }
                     _ if depth == 0 => {
                         let mut params = vec![];
@@ -317,10 +322,10 @@ fn parse<'a>(
                             if params.iter().any(|p| p == param) {
                                 return Err(error());
                             }
-                            params.push(identifier(param)?.to_owned());
+                            params.push(checked_name(param)?);
                         }
                         Statement::Define(
-                            identifier(name)?.into(),
+                            checked_name(name)?,
                             Arc::new(Function {
                                 params,
                                 body: inner,

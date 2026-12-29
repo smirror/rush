@@ -186,6 +186,7 @@ mod tests {
             "flow 3",
             "await done",
             "let x = (echo ok).tex",
+            "let x = (echo $r.tex",
         ] {
             assert!(live.complete(s, s.len(), &c).unwrap().1.is_empty(), "{s}");
         }

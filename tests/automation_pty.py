@@ -6,6 +6,36 @@ import tempfile
 from jobs_pty import session, RUSH
 
 
+def parity(home):
+    # The editor and script should need exactly the same pipeline text.
+    payload = b'[{"name":"two words"}]\n'
+    pipe = "./producer 'two words' '' '-e' '*' '@name' | cat"
+    program = '\n'.join(['let r = ' + pipe, 'pin-from rows r.stdout',
+                         'table rows json', 'cat @file:rows > actual',
+                         'for row in r.json() {', "printf '<%s>\\n' $row.name", '}',
+                         'echo $r.status > status'])
+    for mode in ['script', 'editor']:
+        root = Path(home)/mode
+        root.mkdir()
+        tool = root/'producer'
+        tool.write_text("#!/bin/sh\necho once >> count\nprintf '%s\\0' \"$@\" > args\ncat input\n")
+        tool.chmod(0o700)
+        (root/'input').write_bytes(payload)
+        if mode == 'script':
+            (root/'example.rush').write_text(program)
+            data = subprocess.check_output([RUSH, 'example.rush'], cwd=root, env=dict(HOME=str(root), PATH='/usr/bin:/bin'), timeout=5)
+            assert b'name\ntwo words\n<two words>\n' in data, data
+        else:
+            def check(fd, command, until):
+                output = command(program).replace('\r', '')
+                assert 'name\ntwo words\n<two words>\n' in output, repr(output[-140:])
+            session(str(root), check)
+        for name, expected in [('count', b'once\n'), ('args', b'two words\0\0-e\0*\0@name\0'),
+                               ('actual', payload), ('status', b'0\n')]:
+            assert (root/name).read_bytes() == expected, (mode, name)
+    print('PASS: identical script and editor pipeline, argv, JSON, bytes, status and single launch')
+
+
 def toggle(home):
     root = Path(home)
     key = '\x1bl'
@@ -83,6 +113,7 @@ def static_check(home):
         return p.stderr + p.stdout
 
     assert expected in inspect(prefix + invalid, 2)
+    assert '2 行目'.encode() in inspect(prefix + 'let 3bad = true', 2)
     assert '未判定'.encode() in inspect(prefix + 'missing $x *.absent @file:absent < fifo\nlet r = cat < fifo\nread', 0)
     for bad in ['let r = (cat', 'let r = spawn cat &', 'cat |', 'fn f {\ncat >\n}', "let x = 'abc"]:
         inspect(prefix + bad, 2)
@@ -99,6 +130,8 @@ def static_check(home):
 
 
 if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='rush-parity-') as home:
+        parity(home)
     with tempfile.TemporaryDirectory(prefix='rush-typed-') as home:
         typed(home)
     with tempfile.TemporaryDirectory(prefix='rush-check-') as home:

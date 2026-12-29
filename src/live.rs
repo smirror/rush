@@ -178,8 +178,17 @@ impl Completer for Live {
             return Ok((pos, vec![]));
         };
         edit.stage.expand(&self.aliases);
-        if let Some(result) = self.typed.argument(&edit, pos) {
-            return Ok(result);
+        if let Some((at, mut names)) = self.typed.argument(&edit, pos) {
+            // In (command).field, ')' is a language delimiter before shell
+            // expansion. Only offer argument fields that cannot close it.
+            if edit.capture
+                && crate::language::editing_command(current).is_some_and(|(command, _)| {
+                    current[..current.len() - command.len()].ends_with('(')
+                })
+            {
+                names.retain(|name| !name.contains(')'));
+            }
+            return Ok((if names.is_empty() { pos } else { at }, names));
         }
         let choices = if edit.redirect.is_some() {
             PATH
@@ -449,8 +458,16 @@ impl Live {
         }
         if !tab && capture {
             let input = if explicit_input { "<file" } else { "null" };
-            edit.summary
-                .push_str(&format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]"));
+            let limits = format!(" [捕捉: stdin={input}, stdout/stderr 各8 MiB]");
+            if let Some((end, _)) = edit
+                .summary
+                .char_indices()
+                .nth(MAX_CHARS - limits.chars().count() - 1)
+            {
+                edit.summary.truncate(end);
+                edit.summary.push('…');
+            }
+            edit.summary.push_str(&limits);
         }
         Ok(Some(edit))
     }

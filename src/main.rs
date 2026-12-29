@@ -37,7 +37,7 @@ fn main() -> Result<std::process::ExitCode, DynError> {
                 std::process::ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("rush: {e}");
+                eprintln!("rush: {}", e.replace(char::is_control, " "));
                 std::process::ExitCode::from(2)
             }
         });
