@@ -2,17 +2,17 @@
 
 ## 集計の比較（macOS arm64）
 
-実装の比較範囲は `79ac004..6ae8f2e`。コマンド全体は [計測スクリプト](../tools/bench_composition.py) の `OLD` と `NEW`、実行例は[使い方](composition.md)を参照。対話で試すファイル名を配列にする箇所を除き、パイプ本体のどの段を関数化のために書き換えたかを数えた。
+実装の比較範囲は `79ac004..99e63ea`。コマンド全体は [計測スクリプト](../tools/bench_composition.py) の `OLD` と `NEW`、実行例は[使い方](composition.md)を参照。対話で試すファイル名を配列にする箇所を除き、パイプ本体のどの段を関数化のために書き換えたかを数えた。
 
 | 同じ4ファイル、12行 | 変更前 | 変更後 |
 |---|---:|---:|
 | パイプ本文の書き換え | 2段 | 0段 |
 | 外部段の起動数 | 7 | 4 |
 | 一時データファイル | 3 | 0 |
-| 初回結果までの中央値、各15回 | 115.4185 ms | 54.8013 ms |
-| 四分位範囲（inclusive） | 11.2431 ms | 12.9708 ms |
+| 初回結果までの中央値、各15回 | 115.4185 ms | 55.2556 ms |
+| 四分位範囲（inclusive） | 11.2431 ms | 6.4232 ms |
 
-変更後は `python3 -B tools/bench_composition.py after`。表には監査指摘修正後の再測定を採用した（初回 5ba5484 は中央値58.5433 ms、IQR 7.0339 ms、5d1a528 は55.3052 ms、IQR 5.6787 ms、7d2fd4f は61.4764 ms、IQR 2.6123 ms、dc530c7 は54.4716 ms、IQR 5.2749 ms、b231c5f は54.2348 ms、IQR 4.3971 ms、7db0fdc は57.4763 ms、IQR 10.0217 ms、b175799 は52.0177 ms、IQR 3.0079 ms、b2d12ed は57.0132 ms、IQR 11.6067 ms、608f6b8 は56.9883 ms、IQR 7.8466 ms）。最終版の中央値は短縮したが、IQR は基準より1.7277 ms 大きい。対話の `cat ...$files | sort` をそのまま関数の本体に置き、取得1回、`uniq`、`wc -l` 各1回。全回4起動・0ファイル。これはスクリプトの同期実行で、親とグループを共有する。対話での捕捉やバイト入力など独立したグループでは、外部コマンドとは別に、対象パイプラインごとに rush の内部プロセスが1つ加わる。ローカルでの計測用ラッパー込みの所要時間であり、シェル単体の起動時間でも一般的な高速化の保証でもない。
+変更後は `python3 -B tools/bench_composition.py after`。表には監査指摘修正後の再測定を採用した（初回 5ba5484 は中央値58.5433 ms、IQR 7.0339 ms、5d1a528 は55.3052 ms、IQR 5.6787 ms、7d2fd4f は61.4764 ms、IQR 2.6123 ms、dc530c7 は54.4716 ms、IQR 5.2749 ms、b231c5f は54.2348 ms、IQR 4.3971 ms、7db0fdc は57.4763 ms、IQR 10.0217 ms、b175799 は52.0177 ms、IQR 3.0079 ms、b2d12ed は57.0132 ms、IQR 11.6067 ms、608f6b8 は56.9883 ms、IQR 7.8466 ms、6ae8f2e は54.8013 ms、IQR 12.9708 ms）。対話の `cat ...$files | sort` をそのまま関数の本体に置き、取得1回、`uniq`、`wc -l` 各1回。全回4起動・0ファイル。これはスクリプトの同期実行で、親とグループを共有する。対話での捕捉やバイト入力など独立したグループでは、外部コマンドとは別に、対象パイプラインごとに rush の内部プロセスが1つ加わる。ローカルでの計測用ラッパー込みの所要時間であり、シェル単体の起動時間でも一般的な高速化の保証でもない。
 
 時間とは別に、`cargo build --bins --locked --offline` 後に `python3 -B tools/check_composition.py` で旧版を一時領域に再ビルドし、現行版とバイト照合。旧版と同じ依存を解決できるローカルの Cargo.lock を両方に使う。旧版のファイルパスはプローブで読み、双方とも同じ stdin 条件で実ツールに渡した。`cat` が受けたファイル名は順に `a b`、`c`、`d`、`e`（NUL 付き計10 B）。両消費側の入力はそれぞれ24 B（`a` 8行、`b` 4行）、出力は4 B と9 B（空白6個＋`12`＋LF）。メタデータを除く全5列が空白・末尾 LF を含めて一致した。旧版ではファイル名列が4回の呼び出しに分かれていた。
 
@@ -95,10 +95,16 @@
 
 修正中に macOS の `octal_modes_and_literal_targets` が一度不合格になった。原因は未特定。制限やテストの条件は変更せず、単独再実行と最終の全件実行で合格。新設のジョブ試験は送信元の起動印を待ってから検証するように調整した。
 
-## 回帰と片付け（実装 6ae8f2e）
+## 第10回監査後の修正（c3e8f35、99e63ea）
+
+1. 捕捉も `<<<` もない通常の反復本文が SIGINT を無視すると、自然終了を1.504秒待った。`c3e8f35` で全同期本文を独立したグループに統一し、割り込み可能な待機に変更。端末入力はシェルに残し、通常のコマンドでは非端末入力を引き継ぐ。`handoff` に通常・パイプ・`try:` の3例を追加。実行中の送信側と本文の PID を確認してから Ctrl+C、9秒と12秒の自然終了を待たず5秒以内に復帰。両 PID 消失と次入力成功を確認した。
+2. `pin p cancel job` と `pin p await job` が同名の別名の作用を示すことを再現。`99e63ea` で内部コマンドの別名展開前に言語操作を拒否。`job_preview` で別名有無と2操作の4組を未確定表示と実行拒否の両方で比較。実行中ジョブの生存、別名先の起動印なしも検査した。
+3. `sort -o out data` と `uniq data out` から `wc -l` へテキストが渡るという誤表示を再現。`99e63ea` でファイル出力の指定を作用表示と型判定で共有。`provenance` で通常パイプ、書き込み指定、長いオプション、別名、動的引数の未実行8例を比較し、起動印も出力ファイルもないことを確認。すべて macOS・Linux で合格。
+
+## 回帰と片付け（実装 99e63ea）
 
 - macOS arm64：`cargo fmt --all --check`、`cargo check --locked --offline --all-targets`、`cargo clippy --locked --offline --all-targets -- -D warnings`、`cargo test --locked --offline`（38+4+7+14+9+8 = 80件、子プロセス内の再実行は加算せず）合格。ガイドの6例を debug/release で `--check` と実行（git の一覧は固定出力で代替）。
 - Linux 7.0.14-linuxkit aarch64：Docker `rust:bookworm`（sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d、rustc 1.100.1）。必要なソースとローカルのロック済み依存だけを一時領域に準備し、孤児を回収する `--init` を付けネットワークなしで Cargo テスト79件（37+4+7+14+9+8）合格。debug/release とも集計例の `--check` と実行に合格。実機 Linux ではなくコンテナ内の結果。
-- 両環境で debug/release の `cargo build --bins --locked --offline` と debug の `tests/*_pty.py` 全9本（automation, composition, daily, interactive, jobs, language, live, results, workspace）合格。逐次入力1/16 MiB 時の `wait4` 最大 RSS は macOS 3920/3936 KiB、Linux 19168/19168 KiB。起動元などの影響を含む指標で、絶対値は OS 間で比較しない。1項目とパイプで処理し、総量分のバッファは作らない。
+- 両環境で debug/release の `cargo build --bins --locked --offline` と debug の `tests/*_pty.py` 全9本（automation, composition, daily, interactive, jobs, language, live, results, workspace）合格。逐次入力1/16 MiB 時の `wait4` 最大 RSS は macOS 4112/4272 KiB、Linux 19288/19288 KiB。起動元などの影響を含む指標で、絶対値は OS 間で比較しない。1項目とパイプで処理し、総量分のバッファは作らない。
 - 送信元の stderr 待機印を使った Ctrl+C 試験も継続して合格。意図的に別グループに離脱するプロセスは検証対象外。
 - 旧版の再ビルド、計測、ガイド、PTY は試験専用の一時領域を使用。Linux 用コピーの消失、コンテナ残数0、Docker Desktop の停止を確認。リポジトリの通常の Cargo ビルド出力と既存の `.pi/` は維持。実設定への反映、push、公開、Issue 更新は行っていない。
