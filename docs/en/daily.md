@@ -1,0 +1,78 @@
+# Everyday settings and commands
+
+[日本語](../daily.md) · [Documentation](README.md)
+
+## Save startup settings
+
+Put settings you use regularly in `~/.rushrc`. rush reads it at startup only in interactive mode. To try these settings first, enter them one line at a time at the prompt. Settings entered this way last only for the current session. rush does not inherit zsh functions or aliases.
+
+```text
+alias la='ls -la'
+alias ll ls -l
+export EDITOR=vi
+export PROJECT 'my project'
+path prepend '/opt/homebrew/bin'
+```
+
+### Define an alias
+
+With these settings, `la src | cat` runs as `ls -la src | cat`. Use `unalias la` to remove the alias.
+
+Alias names can contain letters, digits, and `_`, but cannot start with a digit. rush replaces only the command name and expands aliases just once. Specify a command and fixed arguments, not pipes or redirections.
+
+### Set environment variables and PATH
+
+- Use `export NAME=VALUE` or `export NAME VALUE` to pass a value to future child processes. Remove it with `unset NAME`.
+- To read an environment variable, pass it as a single unquoted argument, as in `echo $env.PROJECT`. `$name` still refers to a rush variable.
+- `export PATH=/bin:/usr/bin` replaces the entire PATH. To add one directory to the existing PATH, use `path prepend DIR` at the front or `path append DIR` at the end. rush does not automatically expand `~` or `:$PATH`.
+
+### Prepare the settings file
+
+Use a regular UTF-8 file you control, no larger than 64 KiB. Symlinks are not allowed. Use only trusted values for PATH and aliases because they can change which programs run.
+
+`~/.rushrc` is not a script. It accepts only blank lines, comments starting with `#`, and configuration built-ins. Values are literal. At startup, rush reports the line number of each invalid entry and skips that line. See [Interactive use](interactive.md) for how to reload settings later.
+
+## Configure history suggestions and the prompt
+
+```text
+suggest on
+prompt 'OK> ' 'ERR> '
+```
+
+You can put both settings in `~/.rushrc`.
+
+### Finish a line from history
+
+Suggestions are off by default. Use `suggest on` only if it is safe to display past commands on your terminal.
+
+When the cursor is at the end of the line and you have typed at least 2 bytes, rush searches the last 100 history entries for a matching prefix. It displays the remaining text with `[履歴 →]` if that text is at most 120 bytes and contains no control characters.
+
+- Press Right Arrow to insert the suggestion. Nothing runs until you press Enter.
+- Press Ctrl+U to clear the suggestion and your input.
+- **`suggest off` hides suggestions. It does not stop rush from saving history.**
+- `RUSH_NO_PREVIEW=1` disables both history suggestions and [live previews](live.md).
+
+### Change the prompt after success or failure
+
+The first argument to `prompt` is the text to show after success, and the second is the text to show after failure. Each is limited to 120 bytes and cannot contain control characters. Use `prompt reset` to restore the defaults.
+
+## Complete names with Tab
+
+Type an unquoted prefix such as `cd sr` or `cat src/ma`, then press Tab. Matches include executables on PATH, aliases, directories, and files. For `cd`, only directories qualify. rush escapes spaces, `|`, and similar characters when inserting names.
+
+rush looks up names only when you press Tab. It never runs commands to test them as you type.
+
+- Only mounts identified as local are searched. Changing the case of a nonlocal mount name does not make it eligible. rush also omits candidates if alternate Unicode spellings make the classification uncertain.
+- rush checks the first 32 directories on PATH. Search limits are 4,096 entries per directory, 8,192 entries total, 100 candidates, and 8 levels of links.
+- rush checks a 30 ms budget at each step and may stop early. It cannot limit the duration of an individual OS call.
+
+## Match filenames with wildcards
+
+When you submit a line such as `ls *.rs src/*.rs`, rush expands `*` and `?` in unquoted arguments to matching filenames. To include dotfiles, specify the leading `.` explicitly.
+
+No matches, more than 4,096 matches, and recursive `**` are errors. rush does not expand `'*.rs'`, `\*.rs`, variable values, or redirection targets. It skips searches in conditional branches that do not run.
+
+## Troubleshoot command failures
+
+- Command not found (exit code 127): check the name and PATH. If `la` is undefined, rush also shows an example alias.
+- Permission denied (exit code 126): check the file type and permissions.

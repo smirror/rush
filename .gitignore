@@ -42,7 +42,6 @@ no_llvm_build
 /obj/
 
 ## Keep raw measurements local even if --raw points outside target/benchmarks/.
-## Publish the findings in docs/reports/ as Markdown instead.
 *.tsv
 
 ## Temporary files
