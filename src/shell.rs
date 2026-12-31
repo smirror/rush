@@ -626,6 +626,7 @@ impl Shell {
                 Ok(path)
             },
             |name| vars.spread(name),
+            || self.settings.env.get("HOME"),
         )?;
         for cmd in &mut resolved.commands {
             use crate::parser::ByteInput;

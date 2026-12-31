@@ -58,7 +58,12 @@ impl Pipeline<Word> {
         files: bool,
         expand: impl FnMut(String) -> Result<String, String>,
     ) -> Result<Pipeline, String> {
-        self.resolve_with(files, expand, |name| Ok(vec![format!("...${name}")]))
+        self.resolve_with(
+            files,
+            expand,
+            |name| Ok(vec![format!("...${name}")]),
+            || std::env::var("HOME").ok(),
+        )
     }
 
     pub fn resolve_with(
@@ -66,9 +71,33 @@ impl Pipeline<Word> {
         files: bool,
         mut expand: impl FnMut(String) -> Result<String, String>,
         spread: impl Fn(&str) -> Result<Vec<String>, String>,
+        home: impl Fn() -> Option<String>,
     ) -> Result<Pipeline, String> {
+        // Inspect the source prefix before expanding values. Quoting the tail
+        // of ~/... is allowed, while quoting or escaping the tilde protects it.
+        let home_path = |w: &Word, pattern: bool| -> Result<Option<String>, String> {
+            if !files || !(w.source == "~" || w.source.starts_with("~/")) {
+                return Ok(None);
+            }
+            let mut path = home()
+                .filter(|s| s.starts_with('/'))
+                .ok_or("~: HOME に絶対パスを設定してください")?;
+            if pattern {
+                // Metacharacters in HOME are data, even in ~/*.txt.
+                path = glob::Pattern::escape(&path);
+            }
+            if let Some(tail) = w.value.strip_prefix("~/") {
+                if !path.ends_with('/') {
+                    path.push('/');
+                }
+                path.push_str(tail);
+            }
+            Ok(Some(path))
+        };
         let mut resolve = |w: Word| {
-            if w.literal {
+            if let Some(path) = home_path(&w, false)? {
+                Ok(path)
+            } else if w.literal {
                 Ok(w.value)
             } else {
                 expand(w.value)
@@ -103,7 +132,8 @@ impl Pipeline<Word> {
                     && !arg.value.starts_with(['$', '@'])
                 {
                     first_list.get_or_insert(args.len());
-                    expand_files(&arg.value, &mut args)?;
+                    let pattern = home_path(&arg, true)?.unwrap_or(arg.value);
+                    expand_files(&pattern, &mut args)?;
                 } else {
                     args.push(resolve(arg)?);
                 }
@@ -417,6 +447,11 @@ mod tests {
             .into_iter()
             .map(|p| p.resolve(false, Ok).unwrap())
             .collect())
+    }
+    #[test]
+    fn settings_keep_home_paths_literal() {
+        let plans = plan("path prepend ~/bin").unwrap();
+        assert_eq!(plans[0].commands[0].args, ["prepend", "~/bin"]);
     }
     #[test]
     fn empty_input_has_no_commands() {

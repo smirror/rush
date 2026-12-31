@@ -24,7 +24,7 @@ Alias names can contain letters, digits, and `_`, but cannot start with a digit.
 
 - Use `export NAME=VALUE` or `export NAME VALUE` to pass a value to future child processes. Remove it with `unset NAME`.
 - To read an environment variable, pass it as a single unquoted argument, as in `echo $env.PROJECT`. `$name` still refers to a rush variable.
-- `export PATH=/bin:/usr/bin` replaces the entire PATH. To add one directory to the existing PATH, use `path prepend DIR` at the front or `path append DIR` at the end. rush does not automatically expand `~` or `:$PATH`.
+- `export PATH=/bin:/usr/bin` replaces the entire PATH. To add one directory to the existing PATH, use `path prepend DIR` at the front or `path append DIR` at the end. In `export PATH=~/bin:$PATH`, both `~` and `$PATH` are embedded in a word and stay literal.
 
 ### Prepare the settings file
 
@@ -65,6 +65,12 @@ rush looks up names only when you press Tab. It never runs commands to test them
 - Only mounts identified as local are searched. Changing the case of a nonlocal mount name does not make it eligible. rush also omits candidates if alternate Unicode spellings make the classification uncertain.
 - rush checks the first 32 directories on PATH. Search limits are 4,096 entries per directory, 8,192 entries total, 100 candidates, and 8 levels of links.
 - rush checks a 30 ms budget at each step and may stop early. It cannot limit the duration of an individual OS call.
+
+## Use your home directory
+
+An unquoted `~` or leading `~/` in a command word expands to the current `$env.HOME`. For example, `mv sample ~` moves `sample` into your home directory. Spaces in the home path stay in the same argument. You can quote the rest of a path, as in `cat ~/'my notes'`. This also works in redirections and patterns such as `~/*.txt`. If HOME is unset or isn't absolute, rush reports an error before running the command.
+
+Use `'~'` or `\~` for a literal tilde. The forms `~user`, values passed through variables or `argv`, and settings read from `~/.rushrc` stay literal.
 
 ## Match filenames with wildcards
 

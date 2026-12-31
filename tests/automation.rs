@@ -297,3 +297,62 @@ fn pin_limits_preserve_existing_bytes() {
         "{result:?}"
     );
 }
+
+#[test]
+fn unquoted_home_is_one_argument_and_mv_uses_the_directory() {
+    let tmp = tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let home = tmp.path().join("home [ab] ?");
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&home).unwrap();
+    fs::write(work.join("sample"), "ok").unwrap();
+    fs::write(
+        work.join("home.rush"),
+        r#"let value = '~/from_variable'
+printf '<%s>\n' ~ ~/file '~' "~" \~ \~/file ~other a/~ $value
+for item in argv {
+    printf '<%s>\n' $item
+}
+mv sample ~
+printf 'saved\n' > ~/note.txt
+cat < ~/note.txt
+printf '<%s>\n' ~/'my notes'
+printf '<%s>\n' ~/*.txt
+"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rush"))
+        .current_dir(&work)
+        .env("HOME", &home)
+        .args(["home.rush", "~", "~/arg"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    let h = home.display();
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!(
+            "<{h}>\n<{h}/file>\n<~>\n<~>\n<~>\n<~/file>\n<~other>\n<a/~>\n<~/from_variable>\n<~>\n<~/arg>\nsaved\n<{h}/my notes>\n<{h}/note.txt>\n"
+        )
+    );
+    assert_eq!(fs::read(home.join("sample")).unwrap(), b"ok");
+    assert!(!work.join("sample").exists());
+    assert!(!work.join("~").exists());
+}
+
+#[test]
+fn a_missing_home_stops_the_command_but_not_a_skipped_branch() {
+    let tmp = tempdir().unwrap();
+    fs::write(tmp.path().join("sample"), "kept").unwrap();
+    let result = run(
+        tmp.path(),
+        "unset HOME\ntrue || echo ~\nprintf ready\nmv sample ~",
+        &[],
+    );
+    assert_eq!(result.stdout, b"ready", "{result:?}");
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("HOME"));
+    assert!(tmp.path().join("sample").exists());
+    assert!(!tmp.path().join("~").exists());
+}

@@ -254,7 +254,10 @@ fn escape(text: &str) -> String {
     // Quote for both grammars: the statement layer recognizes parentheses
     // and block delimiters before the pipeline parser consumes backslashes.
     for c in text.chars() {
-        if c.is_whitespace() || "\\\"'|&;<>$@*?[](){}#".contains(c) {
+        if (c == '~' && escaped.is_empty())
+            || c.is_whitespace()
+            || "\\\"'|&;<>$@*?[](){}#".contains(c)
+        {
             escaped.push('\\');
         }
         escaped.push(c);
@@ -347,6 +350,8 @@ mod tests {
     #[test]
     fn completed_names_survive_both_expression_and_redirect_parsing() {
         for name in [
+            "~",
+            "~/file",
             "victim).text()",
             "a(b)",
             "file {",
