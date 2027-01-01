@@ -37,9 +37,56 @@ pub(crate) fn redirect_prefix(s: &str, condition: bool) -> Option<&'static str> 
     if condition && (s.starts_with("2>=") || s.starts_with("o>=")) {
         return None;
     }
-    ["2>&1", "2>>", "2>", "o>>", "o>", ">>", ">", "<<<", "<"]
-        .into_iter()
-        .find(|op| s.starts_with(op) && (condition || !op.starts_with('o')))
+    [
+        "2>&1", "2>>", "2>", "1>>", "1>", "o>>", "o>", ">>", ">", "<<<", "<",
+    ]
+    .into_iter()
+    .find(|op| {
+        // In a condition header, `1>` is not a redirect; leave it to the existing comparison checks.
+        let allowed = if condition {
+            *op != "1>"
+        } else {
+            !op.starts_with('o')
+        };
+        allowed && s.starts_with(op)
+    })
+}
+
+pub(crate) const STDERR_MERGE_ONLY: &str = "標準エラーの複製は 2>&1 のみです";
+
+pub(crate) const UNSUPPORTED_REDIRECT: &str =
+    "未対応のリダイレクトです（使えるのは <、<<<、>、>>、1>、1>>、2>、2>>、2>&1 のみ）";
+
+// Call only at a token boundary. A single `>` or `<` in a condition header
+// belongs to comparison handling, not to this check.
+pub(crate) fn unsupported_redirect(mut s: impl Iterator<Item = char>, condition: bool) -> bool {
+    let mut ch = s.next();
+    let first = ch.filter(char::is_ascii_digit);
+    let mut digits = 0_usize;
+    while ch.is_some_and(|c| c.is_ascii_digit()) {
+        digits += 1;
+        ch = s.next();
+    }
+    let single = first.filter(|_| digits == 1);
+    match ch {
+        Some('&') => digits == 0 && s.next() == Some('>'),
+        Some(op @ ('>' | '<')) => {
+            let mut next = s.next();
+            let double = next == Some(op);
+            if double {
+                next = s.next();
+            }
+            if condition && !double {
+                false
+            } else if next == Some('&') {
+                // Other `2>&` spellings keep their more precise diagnostic.
+                single != Some('2') || op != '>' || double
+            } else {
+                digits != 0 && (op != '>' || !matches!(single, Some('1' | '2')))
+            }
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn scan(

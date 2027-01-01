@@ -102,9 +102,10 @@ pub fn action<'a>(
         ("dirs" | "jump", _) => return Err("usage: dirs | jump NUMBER|TEXT".into()),
         ("exit", _) => Exit(
             args.first()
-                .map(|v| v.parse())
+                // Check the 0..=255 range before widening to the status type.
+                .map(|v| v.parse::<u8>().map(i32::from))
                 .transpose()
-                .map_err(|_| "usage: exit [status]")?,
+                .map_err(|_| "usage: exit [status] (0..255)")?,
         ),
         ("jobs", _) => Jobs,
         ("fg" | "bg" | "wait", _) => {

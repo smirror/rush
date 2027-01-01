@@ -1,5 +1,5 @@
 pub use crate::word::Word;
-use crate::word::delimiter;
+use crate::word::{STDERR_MERGE_ONLY, UNSUPPORTED_REDIRECT, delimiter, unsupported_redirect};
 use std::{fmt, iter::Peekable, path::PathBuf, str::Chars};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -246,13 +246,10 @@ fn word(input: &mut Input, atom: bool) -> Result<Word, ParseError> {
 }
 
 fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseError> {
-    if stderr {
-        input.next();
-    }
     let output = input.next() == Some('>');
     if stderr && input.next_if_eq(&'&').is_some() {
         if input.next() != Some('1') || input.peek().is_some_and(|c| !delimiter(*c)) {
-            return Err(ParseError::Invalid("標準エラーの複製は 2>&1 のみです"));
+            return Err(ParseError::Invalid(STDERR_MERGE_ONLY));
         }
         return Ok(Redirect::MergeError);
     }
@@ -319,9 +316,12 @@ pub fn parse_with(
     let mut command = Command::<Word>::default();
     loop {
         skip_space(&mut input);
+        if unsupported_redirect(input.clone(), false) {
+            return Err(Invalid(UNSUPPORTED_REDIRECT));
+        }
         match input.peek().copied() {
             Some(';' | '\n' | '\r') => return Err(Invalid("未対応の区切りです")),
-            Some('<' | '>') | Some('2')
+            Some('<' | '>' | '1' | '2')
                 if matches!(input.peek(), Some('<' | '>')) || input.clone().nth(1) == Some('>') =>
             {
                 if command.program.value.is_empty() {
@@ -355,6 +355,8 @@ pub fn parse_with(
                     }
                 }
                 let stderr = input.peek() == Some(&'2');
+                // The descriptor digit is part of the operator.
+                input.next_if(char::is_ascii_digit);
                 command.redirects.push(redirect(&mut input, stderr)?);
             }
             Some('|' | '&') | None => {

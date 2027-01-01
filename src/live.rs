@@ -596,8 +596,12 @@ impl Live {
             }
             tokens += 1;
             let at = offset + command.len() - rest.len();
+            if edit.redirect.is_none() && crate::word::unsupported_redirect(rest.chars(), condition)
+            {
+                return Err(Issue::Syntax(at, crate::word::UNSUPPORTED_REDIRECT));
+            }
             let op = crate::word::redirect_prefix(rest, condition)
-                .filter(|op| edit.redirect.is_none() || !op.starts_with(['2', 'o']))
+                .filter(|op| edit.redirect.is_none() || !op.starts_with(['1', '2', 'o']))
                 .or_else(|| {
                     ["&&", "||", "|", "&", ";", "\n", "\r"]
                         .into_iter()
@@ -620,7 +624,7 @@ impl Live {
                             .redirects
                             .push_str(" 2>&1（標準エラーを標準出力へ）");
                     }
-                    "2>>" | "2>" | "o>>" | "o>" | ">>" | ">" | "<" | "<<<" => {
+                    "2>>" | "2>" | "1>>" | "1>" | "o>>" | "o>" | ">>" | ">" | "<" | "<<<" => {
                         if upstream.is_none() {
                             match op {
                                 "<" => input_kind = "<file",
@@ -628,7 +632,8 @@ impl Live {
                                 _ => (),
                             }
                         }
-                        edit.redirect = Some((op, at));
+                        // `1>` and `1>>` have exactly the effects of `>` and `>>`.
+                        edit.redirect = Some((op.trim_start_matches('1'), at));
                     }
                     _ => {
                         if op == "&" && !rest[1..].trim_matches([' ', '\t']).is_empty() {
@@ -1058,6 +1063,13 @@ mod tests {
                 "{line}: {hint}"
             );
         }
+    }
+
+    #[test]
+    fn descriptor_redirects_match_execution_syntax() {
+        assert!(preview("echo x 1>out").contains(r#"> "out"（上書き）"#));
+        assert!(preview("echo x 1>>out").contains(r#">> "out"（追記）"#));
+        assert!(preview("echo x 3>out").contains(crate::word::UNSUPPORTED_REDIRECT));
     }
 
     #[test]
