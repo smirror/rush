@@ -13,6 +13,14 @@ import tempfile
 import termios
 import time
 
+if sys.flags.optimize:
+    sys.exit('signals_pty.py: run without -O; its safety checks must stay enabled')
+
+HERE = str(Path(__file__).resolve().parent)
+sys.dont_write_bytecode = True  # Keep the helper import from writing into tests/.
+sys.path.insert(0, HERE)
+import quit_guard
+
 
 RUSH = Path('target/debug/rush').resolve()
 PYTHON = f"'{sys.executable}'"
@@ -51,9 +59,16 @@ if timing == 'alive':
 os._exit(0)
 '''
 
-SLEEPER = '''import os, signal, sys, time
+SLEEPER = f'''import os, signal, sys, time
 signal.alarm(20)
 release, report = sys.argv[1:]
+if sys.platform == 'darwin':
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, {HERE!r})
+    import quit_guard
+    # In a guarded run, prove this process inherited the live recipient.
+    if quit_guard.arm():
+        open(report + '.armed', 'w').close()
 with open(report + '.group', 'w') as f:
     f.write(str(os.getpgrp()))
 with open(report + '.tmp', 'w') as f:
@@ -216,6 +231,17 @@ def unawaited_spawns():
             stop(process)
 
 
+def require_guard():
+    if sys.platform == 'darwin' and not quit_guard.arm():
+        raise RuntimeError('refusing SIGQUIT: not inside a guarded run')
+
+
+def require_armed(root, report):
+    # The signal target itself must have proved its inherited recipient.
+    if sys.platform == 'darwin' and not (root / f'{report}.armed').exists():
+        raise RuntimeError(f'refusing SIGQUIT: {report} is unguarded')
+
+
 def noninteractive_quit():
     with tempfile.TemporaryDirectory(prefix='rush-signals-') as home:
         root = Path(home)
@@ -224,6 +250,7 @@ def noninteractive_quit():
         try:
             wait_until((root / 'report').exists)
             assert (root / 'report').read_text() == '0'
+            require_armed(root, 'report')
             os.killpg(process.pid, signal.SIGQUIT)
             assert process.wait(timeout=3) == -signal.SIGQUIT
             assert not (root / 'next').exists()
@@ -323,6 +350,7 @@ def wait_survives(root, fd, shell, send, command, until):
     send(f'{PYTHON} sleeper.py never driver')
     wait_until((root / 'driver').exists)
     assert (root / 'driver').read_text() == '0'
+    require_armed(root, 'driver')
     driver = int((root / 'driver.group').read_text())
     wait_until(lambda: os.tcgetpgrp(fd) == driver)
     assert driver != shell
@@ -409,7 +437,23 @@ def default_ttou(root, fd, shell, send, command, until):
     send('exit 0')
 
 
+def tty_quit():
+    session({'sleeper.py': SLEEPER}, wait_survives, expected=131)
+
+
+# Each scenario and its intentional SIGQUIT deaths: noninteractive rush and its
+# group member, then only the foreground driver.
+QUIT_SCENARIOS = {'quit-script': (noninteractive_quit, 2), 'quit-tty': (tty_quit, 1)}
+
+
 if __name__ == '__main__':
+    if sys.argv[1:]:
+        if len(sys.argv) != 2 or sys.argv[1] not in QUIT_SCENARIOS:
+            sys.exit('usage: signals_pty.py')
+        # On macOS, direct invocation stops here, before any fatal scenario.
+        require_guard()
+        QUIT_SCENARIOS[sys.argv[1]][0]()
+        sys.exit()
     for mode in ('stdout', 'stderr', 'both'):
         for timing in ('exited', 'alive'):
             interrupted_capture('let result =', mode, timing)
@@ -420,8 +464,13 @@ if __name__ == '__main__':
     print('PASS: interrupted captures return 130; delayed output is preserved')
     unawaited_spawns()
     print('PASS: finished captures release descriptors before await')
-    noninteractive_quit()
-    session({'sleeper.py': SLEEPER}, wait_survives, expected=131)
+    for name, (scenario, deaths) in QUIT_SCENARIOS.items():
+        if sys.platform == 'darwin':
+            # Only this short-lived runner's tree gets the recipient. A failed
+            # run raises, so no later fatal scenario starts.
+            quit_guard.run(deaths, [sys.executable, __file__, name])
+        else:
+            scenario()
     session({'sleeper.py': SLEEPER}, wait_interrupted, expected=130)
     session({'sleeper.py': SLEEPER}, inherited_ignore, quit_action=signal.SIG_IGN)
     print('PASS: interactive wait survives SIGQUIT and SIGINT; dispositions are preserved')
