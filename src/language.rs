@@ -44,7 +44,7 @@ pub trait Host {
         Err("逐次入力は未対応です".into())
     }
     fn finish_stream(&mut self, _id: u64, _code: i32) {}
-    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String>;
+    fn run(&mut self, line: &str, language: &mut Language) -> Result<Outcome, String>;
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String>;
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String>;
     fn exiting(&self) -> bool;
@@ -150,12 +150,12 @@ impl Value {
 // belonging to that exact status. A later statement supersedes both. Only
 // the try: boundary that actually stops evaluation prints the diagnostic.
 #[derive(Default)]
-struct Outcome {
-    code: i32,
+pub struct Outcome {
+    pub(crate) code: i32,
     diagnostic: Vec<u8>,
 }
 impl Outcome {
-    fn status(code: i32) -> Self {
+    pub(crate) fn status(code: i32) -> Self {
         Self {
             code,
             ..Self::default()
@@ -1171,7 +1171,7 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn invoke(self, host: &mut impl Host) -> Result<i32, String> {
+    pub fn invoke(self, host: &mut impl Host) -> Result<(i32, bool), String> {
         let f = self
             .vars
             .functions
@@ -1182,7 +1182,8 @@ impl Call {
             vars: self.vars,
             ..Language::default()
         };
-        language.execute(&f.body, host).map(|s| s.code)
+        let result = language.execute(&f.body, host)?;
+        Ok((result.code, language.failed.is_some()))
     }
 }
 
@@ -1211,8 +1212,8 @@ fn composed(args: &str) -> bool {
 
 #[derive(Default)]
 pub struct Language {
-    vars: Variables,
-    failed: Option<i32>,
+    pub(crate) vars: Variables,
+    pub(crate) failed: Option<i32>,
     returning: bool,
 }
 
@@ -1503,13 +1504,27 @@ impl Language {
                 diagnostic: result.stderr,
             });
         }
-        let Some(f) = self.vars.functions.get(name).cloned() else {
-            return host.run(line, &self.vars).map(Outcome::status);
-        };
-        if composed(args) {
-            return host.run(line, &self.vars).map(Outcome::status);
+        if !self.vars.has_function(name) || composed(args) {
+            return host.run(line, self);
         }
-        let scope = self.vars.bind(&f, arguments(args))?;
+        self.invoke(name, arguments(args), host)
+    }
+
+    // A gated call has already been tokenized. Bind its original typed atoms
+    // exactly once, in the same scope as an ordinary standalone call.
+    pub(crate) fn invoke<'a>(
+        &mut self,
+        name: &str,
+        args: impl Iterator<Item = &'a str>,
+        host: &mut impl Host,
+    ) -> Result<Outcome, String> {
+        let f = self
+            .vars
+            .functions
+            .get(name)
+            .cloned()
+            .ok_or("未定義の関数")?;
+        let scope = self.vars.bind(&f, args)?;
         let result = self.scoped(&f.body, scope, host);
         self.returning = false;
         result

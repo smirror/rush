@@ -90,6 +90,7 @@ pub struct Job {
     pub label: String,
     progress: Monitor,
     guard: Option<Arc<Lease>>,
+    abort: Option<PipeReader>,
 }
 
 /// The last reader, feeder or stage sends a normal-release byte. If a
@@ -107,6 +108,19 @@ impl Drop for Lease {
 pub type StageResult = Arc<std::sync::OnceLock<(i32, Option<i32>)>>;
 
 impl Job {
+    // Only called after the foreground worker has exited. The writer is
+    // close-on-exec in the worker, so grandchildren cannot hold it open.
+    pub fn function_aborted(&mut self) -> io::Result<bool> {
+        let Some(mut reader) = self.abort.take() else {
+            return Ok(false);
+        };
+        match reader.read_exact(&mut [0]) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     // Managed jobs cannot be returned to the interactive jobs table. Close
     // the caller's lease, never the ones still held by pipe readers/feeders.
     // A stopped or cancelled private group must be reaped before returning.
@@ -304,7 +318,7 @@ pub fn guard_pipes() -> io::Result<()> {
     Ok(())
 }
 
-fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
+fn process(cmd: &Command, env: &Environment, abort: Option<PipeWriter>) -> io::Result<Process> {
     let mut p = if cmd.redirects.is_empty() && cmd.invocation.is_none() {
         Process::new(&cmd.program)
     } else {
@@ -339,11 +353,19 @@ fn process(cmd: &Command, env: &Environment) -> io::Result<Process> {
                 let _ = writer.write_all(&bytes);
             })?;
             helper.arg("--function").arg(reader.as_raw_fd().to_string());
-            // SAFETY: reader is owned by this closure. Only async-signal-safe
+            if let Some(writer) = &abort {
+                helper.arg(writer.as_raw_fd().to_string());
+            }
+            // SAFETY: the closure owns both endpoints. Only async-signal-safe
             // fcntl runs after fork, leaving all other children CLOEXEC.
             unsafe {
                 helper.pre_exec(move || {
                     if nix::libc::fcntl(reader.as_raw_fd(), nix::libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if let Some(writer) = &abort
+                        && nix::libc::fcntl(writer.as_raw_fd(), nix::libc::F_SETFD, 0) < 0
+                    {
                         return Err(io::Error::last_os_error());
                     }
                     Ok(())
@@ -409,7 +431,27 @@ pub fn exec_stage(
                 }
             }
             nix::unistd::close(fd)?;
-            return crate::shell::function_stage(&payload);
+            let mut abort = if let Some(arg) = args.next() {
+                use nix::fcntl::{FcntlArg::F_DUPFD_CLOEXEC, fcntl};
+                use std::os::fd::FromRawFd;
+                let raw = arg
+                    .to_str()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .filter(|fd| *fd > 2)
+                    .ok_or_else(invalid)?;
+                // SAFETY: fcntl returns a fresh owned descriptor. Never assume
+                // ownership of a descriptor number supplied on the command line.
+                let writer = unsafe { File::from_raw_fd(fcntl(raw, F_DUPFD_CLOEXEC(3))?) };
+                nix::unistd::close(raw)?;
+                Some(writer)
+            } else {
+                None
+            };
+            let (code, failed) = crate::shell::function_stage(&payload)?;
+            if failed && let Some(writer) = &mut abort {
+                writer.write_all(b"!")?;
+            }
+            return Ok(code);
         }
         if op == "--" {
             break;
@@ -535,6 +577,20 @@ pub fn launch(
     capture: Option<&(PipeWriter, Option<PipeWriter>)>,
     prepare: impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
 ) -> io::Result<Job> {
+    // A redirected function still runs in isolation, but an already-reported
+    // failure must stop its caller. No exit code is available as a sentinel:
+    // return accepts all 256 values. True pipelines and captures use status only.
+    let (abort, mut report) = if commands.len() == 1
+        && commands[0].invocation.is_some()
+        && (!commands[0].redirects.is_empty() || commands[0].bytes.is_some())
+        && capture.is_none()
+        && mode != Mode::Background
+    {
+        let (reader, writer) = io::pipe()?;
+        (Some(reader), Some(writer))
+    } else {
+        (None, None)
+    };
     let mut children = Vec::new();
     let (mut input, feed) = match &commands[0].bytes {
         Some(crate::parser::ByteInput::Data(data)) => {
@@ -596,7 +652,7 @@ pub fn launch(
     };
     for (index, cmd) in commands.iter().enumerate() {
         let result = stage(
-            process(cmd, env),
+            process(cmd, env, report.take()),
             guard_pid.or_else(|| children.first().copied()),
             input,
             index + 1 == commands.len(),
@@ -695,6 +751,7 @@ pub fn launch(
     Ok(Job {
         pgid,
         stages,
+        abort,
         mode,
         label: label.to_owned(),
         progress,

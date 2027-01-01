@@ -62,6 +62,14 @@ The script stops at the first failure rather than moving on to the next file:
 
 `pin-from` shares the [workspace pin](workspace.md) limit of 16 entries, up to 4 MiB each. Run `session save` to keep pins for another session.
 
+## Read commands from standard input
+
+With no script path and non-terminal standard input, rush runs one line or complete block at a time without waiting for the entire input. Diagnostic line numbers start over for each unit. Earlier effects remain if a later unit fails.
+
+A failed `try:` stops the rest of the input. Plain `false` and `try: false || true` both allow execution to continue. At an interactive terminal (including a PTY), a failed `try:` returns to the prompt.
+
+rush may read ahead. If child processes need standard input, run a script file rather than sharing the command stream.
+
 ## Check syntax without running the script
 
 `rush --check FILE` checks block structure, expressions, pipelines, and redirections. It also checks branches that might never run and functions you never call. For example, `let r = true && printf done` fails the check because `let` requires a single pipeline.

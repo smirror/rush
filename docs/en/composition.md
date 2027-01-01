@@ -126,7 +126,7 @@ for file in argv {
 }
 ```
 
-`try:` checks the final exit code of the following command, function call, or conditional command list. A nonzero result reports the line number and exit code and stops **the entire current input**. If `test -f` fails here, neither `wc` for that file nor the next iteration runs. A failure inside a function stops its caller too. A script exits with that code; an interactive session accepts the next input. Earlier writes aren't undone.
+`try:` checks the final exit code of the following command, function call, or conditional command list. A nonzero result reports the line number and exit code and stops **the entire current input**. If `test -f` fails here, neither `wc` for that file nor the next iteration runs. A failed `try:` inside a foreground function called directly also stops its caller. Noninteractive execution ends with that code; an interactive session returns to the prompt. Earlier writes aren't undone.
 
 - `try: false || true` continues because the final result is success. `try: yes | head -n 1` checks the last pipeline stage.
 - Don't put `try:` on an assignment. `&` only launches a command; it doesn't check the outcome. Syntax and value conversion errors exit with code 2.
@@ -170,6 +170,7 @@ A child process of the same rush executable runs the stage, not another shell. I
 
 - Each function stage has one exit code. If you capture a standalone call to a function wrapping just one external pipeline, you can still inspect the exit codes of its individual stages.
 - Unlike an ordinary standalone call, `cd`, alias changes, and `exit` in a separate stage don't affect the parent shell. File writes and other external effects persist. The child can't use `await` or `cancel` on the parent's jobs.
+- If a single foreground function call has redirection but no pipe or capture, a failed `try:` inside it still stops the caller with the original exit code. The diagnostic follows standard error redirection and appears only once, even with an outer `try:`. Pipelines use the last stage’s status, captures save the result, and background launches don’t wait for it.
 - The cost of creating a stage depends in part on the amount of variable and pinned data in memory. For large inputs, use a pipe or `stream` as described next rather than storing everything in a variable.
 
 ## Process one item at a time

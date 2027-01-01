@@ -7,22 +7,39 @@ use std::{
 use tempfile::tempdir;
 use wait_timeout::ChildExt;
 
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    Script,
+    Redirect,
+    Pipe,
+}
+
 fn run(dir: &Path, input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rush"))
+    run_from(dir, input, Source::Pipe)
+}
+
+fn run_from(dir: &Path, input: &str, source: Source) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rush"));
+    let script = dir.join("script.rush");
+    if !matches!(source, Source::Pipe) {
+        std::fs::write(&script, input).unwrap();
+    }
+    match source {
+        Source::Script => command.arg(script).stdin(Stdio::null()),
+        Source::Redirect => command.stdin(std::fs::File::open(script).unwrap()),
+        Source::Pipe => command.stdin(Stdio::piped()),
+    };
+    let mut child = command
         .current_dir(dir)
         .env("HOME", dir)
         .env("TERM", "dumb")
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
     if child
         .wait_timeout(Duration::from_secs(5))
         .unwrap()
@@ -33,6 +50,34 @@ fn run(dir: &Path, input: &str) -> Output {
         panic!("rush did not return after {input:?}");
     }
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn try_stops_only_on_unhandled_failure_across_script_sources() {
+    for (body, code) in [
+        ("if true {\ntry: sh -c 'exit 37'\ntouch inside\n}", 37),
+        ("try: false", 1),
+        ("try: true", 0),
+        ("false", 0),
+        ("try: false || true", 0),
+    ] {
+        for source in [Source::Script, Source::Redirect, Source::Pipe] {
+            let dir = tempdir().unwrap();
+            let output = run_from(dir.path(), &format!("{body}\ntouch after\n"), source);
+            let case = format!("{source:?} {body:?}: {output:?}");
+            assert_eq!(output.status.code(), Some(code), "{case}");
+            assert!(!dir.path().join("inside").exists(), "{case}");
+            assert_eq!(dir.path().join("after").exists(), code == 0, "{case}");
+            let stderr = std::str::from_utf8(&output.stderr).unwrap();
+            if code == 0 {
+                assert!(stderr.is_empty(), "{case}");
+            } else {
+                assert_eq!(stderr.lines().count(), 1, "{case}");
+                let diagnosis = format!("try: 終了コード {code}");
+                assert!(stderr.trim_end().ends_with(&diagnosis), "{case}");
+            }
+        }
+    }
 }
 
 #[test]
