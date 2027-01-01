@@ -10,7 +10,7 @@ use crate::{
     workspace::Workspace,
 };
 use nix::{
-    sys::signal::{SigHandler, Signal, signal},
+    sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction, signal},
     unistd::{Pid, getpgrp, tcgetpgrp, tcsetpgrp},
 };
 use rustyline::{Editor, error::ReadlineError, history::DefaultHistory};
@@ -30,6 +30,22 @@ use std::{
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn interrupt(_: i32) {
     INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+// 対話中の Ctrl+\ は、wait に入ってから受けたものだけを wait が消費する。
+static QUIT: AtomicBool = AtomicBool::new(false);
+extern "C" fn quit(_: i32) {
+    QUIT.store(true, Ordering::Relaxed);
+}
+
+fn catch_quit() -> nix::Result<SigAction> {
+    let action = SigAction::new(
+        SigHandler::Handler(quit),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: the handler only performs an atomic store.
+    unsafe { sigaction(Signal::SIGQUIT, &action) }
 }
 
 /// 実行エラー時にも端末をシェルへ戻す。
@@ -61,6 +77,15 @@ impl Terminal {
         Ok(())
     }
 
+    // Parent-side handoff to a ready pipe guard, only while rush still owns
+    // the terminal. Dropping `self` reclaims it.
+    fn hand_over(&self, pgid: Pid) -> io::Result<()> {
+        if self.0.is_some() && Self::owner().is_some() {
+            tcsetpgrp(io::stdin(), pgid)?;
+        }
+        Ok(())
+    }
+
     fn give(&self, pgid: Pid) {
         if self.0.is_some()
             && let Err(e) = tcsetpgrp(io::stdin(), pgid)
@@ -87,7 +112,7 @@ pub struct Shell {
     interactive: bool,
     jobs: BTreeMap<usize, (Job, Inputs)>,
     next_id: usize,
-    captures: BTreeMap<usize, (Capture, Inputs)>,
+    captures: BTreeMap<usize, (Capture, Inputs, Terminal)>,
     settings: Settings,
     visits: Visits,
     timeline: crate::timeline::Timeline,
@@ -148,14 +173,22 @@ impl Shell {
 
     pub fn run(mut self, script: Option<&str>, argv: Vec<String>) -> Result<i32, DynError> {
         self.interactive = script.is_none() && io::stdin().is_terminal();
-        // SAFETY: この時点では単一スレッド。SIGINT ハンドラは atomic 操作のみ。
-        // 捕捉した SIGINT は exec で既定に戻り、前面のコマンドには通常通り届く。
+        if self.interactive && self.controls_tty {
+            runtime::ignore_ttou()?;
+        }
+        // SAFETY: この時点では単一スレッド。ハンドラは atomic 操作のみ。
+        // 捕捉したシグナルは exec で既定に戻り、前面のコマンドには通常通り届く。
         unsafe {
-            if self.interactive && self.controls_tty {
-                signal(Signal::SIGTTOU, SigHandler::SigIgn)?;
-            }
             // スクリプトも同じグループで SIGINT を受ける。子を回収してから終了する。
             signal(Signal::SIGINT, SigHandler::Handler(interrupt))?;
+        }
+        // 対話シェルは SIGQUIT で終了しない。継承した無視設定は wait の外では変えない。
+        if self.interactive {
+            let old = catch_quit()?;
+            if matches!(old.handler(), SigHandler::SigIgn) {
+                // SAFETY: 継承した無視設定へ戻すだけ。
+                unsafe { sigaction(Signal::SIGQUIT, &old) }?;
+            }
         }
         let mut language = Language::default();
         if let Some(source) = script {
@@ -201,6 +234,26 @@ impl Shell {
         } else {
             None
         })
+    }
+
+    // A synchronous capture takes the terminal before its first stage starts and
+    // holds it until collected. Other captures start without it.
+    fn start_capture(
+        &self,
+        commands: &[Command],
+        label: &str,
+        mode: Mode,
+    ) -> io::Result<(Capture, Terminal)> {
+        let tty = self.terminal(mode == Mode::Foreground);
+        let capture = Capture::spawn(
+            commands,
+            &self.settings.env,
+            label,
+            mode,
+            |cmd, _| tty.prepare(cmd).map(|()| None),
+            |pgid| tty.hand_over(pgid),
+        )?;
+        Ok((capture, tty))
     }
 
     fn evaluate(&mut self, language: &mut Language, source: &str) {
@@ -426,9 +479,9 @@ impl Shell {
     ) -> Result<i32, String> {
         if let Some(name) = pin {
             self.workspace.validate_name(&name)?;
-            let capture =
-                Capture::spawn(&plan.commands, &self.settings.env, line, self.mode(false))
-                    .map_err(|e| e.to_string())?;
+            let (capture, _tty) = self
+                .start_capture(&plan.commands, line, self.mode(false))
+                .map_err(|e| e.to_string())?;
             self.timeline.track(&capture.job);
             let output = self.collect(capture, false)?;
             io::stderr()
@@ -473,6 +526,7 @@ impl Shell {
                 tty.prepare(cmd)?;
                 Ok(None)
             },
+            |pgid| tty.hand_over(pgid),
         ) {
             Ok(job) => job,
             Err(e) => {
@@ -482,18 +536,10 @@ impl Shell {
         };
         self.timeline.track(&job);
         if !plan.background {
-            // A byte-input stage joins the already initialized guard. It has
-            // pipe stdin, so no foreground read can race this handoff.
-            if plan.commands[0].bytes.is_some()
-                && mode == Mode::Foreground
-                && job.state() == State::Running
-            {
-                tty.give(job.pgid);
-            }
-            // The interpreter owns the terminal for the entire loop, including
-            // ordinary stages with no managed pipes. Interrupt before waiting
-            // for completion even if the stage ignores terminal signals.
-            let state = if mode == Mode::Inline {
+            // Scripts and loop bodies must notice SIGINT while input is still
+            // being fed. Loop bodies also kill stages that ignore terminal
+            // signals; shared script stages are only reaped.
+            let state = if matches!(mode, Mode::Script | Mode::Inline) {
                 State::Done(job.finish_managed(false, || self.interrupted())?)
             } else {
                 job.wait()
@@ -586,8 +632,29 @@ impl Shell {
                     return Ok(0);
                 }
                 let state = if action == "wait" || !self.interactive {
-                    let Some(state) = job.wait_interruptible(|| self.interrupted()) else {
-                        return Ok(128 + Signal::SIGINT as i32);
+                    // An inherited ignore is overridden only during an interactive
+                    // wait, so commands still inherit it.
+                    let previous = self
+                        .interactive
+                        .then(catch_quit)
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
+                    QUIT.store(false, Ordering::Relaxed);
+                    let stop = || self.interrupted() || QUIT.load(Ordering::Relaxed);
+                    let state = job.wait_interruptible(stop);
+                    if let Some(previous) = previous {
+                        // SAFETY: restores the action returned by sigaction.
+                        let restored = unsafe { sigaction(Signal::SIGQUIT, &previous) };
+                        restored.map_err(|e| e.to_string())?;
+                    }
+                    let Some(state) = state else {
+                        let quitting = QUIT.swap(false, Ordering::Relaxed) && !self.interrupted();
+                        let sig = if quitting {
+                            Signal::SIGQUIT
+                        } else {
+                            Signal::SIGINT
+                        };
+                        return Ok(128 + sig as i32);
                     };
                     state
                 } else {
@@ -697,8 +764,10 @@ impl Shell {
         // While the interpreter retains foreground ownership, an interrupt
         // must also abort the private group before joining its pipe readers.
         let retain_tty = !self.interactive || self.stream_depth != 0;
+        // A synchronous capture already has the terminal. This handoff is for an
+        // awaited spawn, which is never implicitly resumed.
         let tty = self.terminal(!cancel && !retain_tty);
-        if !cancel && !retain_tty && capture.job.state() == State::Running {
+        if !cancel && !retain_tty && !matches!(capture.job.state(), State::Done(_)) {
             tty.give(capture.job.pgid);
         }
         let output = capture.finish(cancel, || retain_tty && self.interrupted())?;
@@ -754,18 +823,19 @@ impl Host for Shell {
             return Err("組み込みの捕捉はできません。外部コマンドはパスを明示してください".into());
         }
         let mode = self.mode(background);
-        let capture = Capture::spawn(&plan.commands, &self.settings.env, line, mode)
+        let (capture, tty) = self
+            .start_capture(&plan.commands, line, mode)
             .map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
         let entry = self.timeline.begin(&plan, mode, Destination::Capture);
         self.timeline.track(&capture.job);
         self.timeline.finish(entry, 0, Some(id));
-        self.captures.insert(id, (capture, inputs));
+        self.captures.insert(id, (capture, inputs, tty));
         Ok(id)
     }
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String> {
-        let (capture, _inputs) = self
+        let (capture, _inputs, _tty) = self
             .captures
             .remove(&id)
             .ok_or("このジョブはすでに回収されています")?;
@@ -805,10 +875,10 @@ impl Drop for Shell {
         }
         // Signal all producers first, then drain/reap them while their input
         // files are still owned. Don't abandon blocked reader threads at exit.
-        for (capture, _) in self.captures.values() {
+        for (capture, ..) in self.captures.values() {
             let _ = capture.job.signal(Signal::SIGKILL);
         }
-        for (_, (capture, _inputs)) in std::mem::take(&mut self.captures) {
+        for (_, (capture, _inputs, _tty)) in std::mem::take(&mut self.captures) {
             let _ = capture.finish(true, || false);
         }
     }

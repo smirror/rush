@@ -4,7 +4,7 @@ pub mod darwin;
 use crate::parser::{Command, Redirect};
 use nix::{
     sys::{
-        signal::{Signal, kill, killpg},
+        signal::{SigHandler, Signal, kill, killpg, signal},
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
     unistd::{Pid, getpgrp},
@@ -15,7 +15,11 @@ use std::{
     io::{self, PipeReader, PipeWriter, Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command as Process, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -135,6 +139,11 @@ impl Job {
         let state = if cancel {
             None
         } else if self.mode.shared() {
+            // Never signal the shared group. On SIGINT abandon unread input,
+            // even if a descendant still holds it, then keep reaping.
+            if self.wait_interruptible(&interrupted).is_none() {
+                self.progress.0.lock().unwrap().cancel_input = true;
+            }
             Some(self.wait())
         } else {
             self.wait_interruptible(interrupted)
@@ -296,7 +305,6 @@ extern "C" fn guard_interrupt(_: i32) {
 }
 
 pub fn guard_pipes() -> io::Result<()> {
-    use nix::sys::signal::{SigHandler, signal};
     // SAFETY: a freshly exec'd single-threaded helper, with the handler above.
     unsafe {
         signal(Signal::SIGINT, SigHandler::Handler(guard_interrupt))?;
@@ -526,6 +534,30 @@ impl Environment {
     }
 }
 
+/// Set while the shell itself ignores SIGTTOU to reclaim its terminal.
+static TTOU_IGNORED: AtomicBool = AtomicBool::new(false);
+
+pub fn ignore_ttou() -> nix::Result<()> {
+    // SAFETY: installing SIG_IGN runs no user code.
+    unsafe { signal(Signal::SIGTTOU, SigHandler::SigIgn) }?;
+    TTOU_IGNORED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+// Register after any terminal handoff: the child takes the terminal while
+// SIGTTOU is still ignored, then execs with the default action.
+fn restore_ttou(p: &mut Process) {
+    if TTOU_IGNORED.load(Ordering::Relaxed) {
+        // SAFETY: only async-signal-safe sigaction runs after fork.
+        unsafe {
+            p.pre_exec(|| {
+                signal(Signal::SIGTTOU, SigHandler::SigDfl)?;
+                Ok(())
+            });
+        }
+    }
+}
+
 fn stage(
     process: io::Result<Process>,
     group: Option<Pid>,
@@ -564,6 +596,7 @@ fn stage(
     {
         return Ok((pid, next));
     }
+    restore_ttou(&mut p);
     // Child は下の waitpid で回収するため、ここでは待たない。
     let child = p.spawn()?;
     Ok((Pid::from_raw(child.id() as i32), next))
@@ -576,6 +609,7 @@ pub fn launch(
     mode: Mode,
     capture: Option<&(PipeWriter, Option<PipeWriter>)>,
     prepare: impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
+    hand_over: impl Fn(Pid) -> io::Result<()>,
 ) -> io::Result<Job> {
     // A redirected function still runs in isolation, but an already-reported
     // failure must stop its caller. No exit code is available as a sentinel:
@@ -607,12 +641,14 @@ pub fn launch(
     // stages exit. Releasing one direction must not strand the others.
     // A function stage can exit on SIGINT before its own children. Keep a
     // signal target for the whole foreground pipeline even without capture.
-    let function_tty = mode == Mode::Foreground
-        && capture.is_none()
-        && feed.is_none()
-        && commands.iter().any(|cmd| cmd.invocation.is_some());
+    // Function stages, byte-input stages and synchronous captures join that
+    // guard, so its group gets the terminal before any of them starts.
+    let guard_tty = mode == Mode::Foreground
+        && (capture.is_some()
+            || feed.is_some()
+            || commands.iter().any(|cmd| cmd.invocation.is_some()));
     let guarded = !mode.shared()
-        && (function_tty
+        && (guard_tty
             || capture.is_some()
             || feed.is_some()
             || matches!(mode, Mode::Inline | Mode::Background));
@@ -624,27 +660,28 @@ pub fn launch(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
-        if function_tty {
-            // The helper now leads the group. Take the tty before any stage
-            // can try to read it. `false` rules out the single-exec fast path.
-            prepare(&mut helper, false)?;
-        }
         let mut child = helper.spawn()?;
-        // Wait for the handler before starting the first stage. A stopped
-        // helper is observed by the group reaper.
-        let ready = child
+        let pid = Pid::from_raw(child.id() as i32);
+        // Handshake while the helper is still in the background. As terminal
+        // owner it could be stopped by Ctrl+Z, or stop itself on SIGINT, and
+        // never answer. Hand over only once it is ready, before the first
+        // stage; later stops are observed by the group reaper.
+        let mut ready = child
             .stdin
             .as_mut()
             .unwrap()
             .write_all(b"rush-pg\0")
             .and_then(|_| child.stdout.take().unwrap().read_exact(&mut [0u8]));
+        if guard_tty {
+            ready = ready.and_then(|_| hand_over(pid));
+        }
         if let Err(e) = ready {
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
         }
         (
-            Some(Pid::from_raw(child.id() as i32)),
+            Some(pid),
             child.stdin.take().map(|stdin| Arc::new(Lease(stdin))),
         )
     } else {
@@ -764,14 +801,50 @@ pub fn launch(
 // 結果を要求した式だけが、標準出力と標準エラーを並行して読み取る。
 type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 
-fn collect(reader: PipeReader, guard: Option<Arc<Lease>>) -> Reader {
+// EOF may never come: a descendant can outlive the job while holding the pipe.
+// A byte on `cancel` stops the reader without timed wakeups.
+fn collect(
+    mut reader: PipeReader,
+    guard: Option<Arc<Lease>>,
+    cancel: PipeReader,
+    alive: mpsc::Sender<()>,
+    stop: Arc<PipeWriter>,
+) -> Reader {
     thread::spawn(move || {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        use std::os::fd::AsFd;
         let _keep_group = guard;
-        const LIMIT: u64 = 8 * 1024 * 1024;
+        // Dropping both senders tells `finish` that both readers have ended.
+        let _alive = alive;
+        // Only readers own the cancellation writer: a finished capture keeps
+        // no descriptors while it waits to be awaited.
+        let _stop = stop;
+        const LIMIT: usize = 8 * 1024 * 1024;
         let mut bytes = Vec::new();
-        reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > LIMIT {
-            return Err(io::Error::other("捕捉する出力は各 8 MiB までです"));
+        let mut buf = [0; 16384];
+        loop {
+            let mut fds = [
+                PollFd::new(reader.as_fd(), PollFlags::POLLIN),
+                PollFd::new(cancel.as_fd(), PollFlags::POLLIN),
+            ];
+            if let Err(e) = poll(&mut fds, PollTimeout::NONE) {
+                if e == nix::Error::EINTR {
+                    continue;
+                }
+                return Err(e.into());
+            }
+            if fds[1].revents().is_some_and(|events| !events.is_empty()) {
+                break;
+            }
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+            if bytes.len() > LIMIT {
+                return Err(io::Error::other("捕捉する出力は各 8 MiB までです"));
+            }
         }
         Ok(bytes)
     })
@@ -782,6 +855,9 @@ pub struct Capture {
     start: Instant,
     out: Reader,
     err: Reader,
+    // A byte on `stop` cancels the readers; `done` disconnects when they end.
+    stop: Weak<PipeWriter>,
+    done: mpsc::Receiver<()>,
 }
 
 pub struct Output {
@@ -798,24 +874,33 @@ impl Capture {
         env: &Environment,
         label: &str,
         mode: Mode,
+        prepare: impl Fn(&mut Process, bool) -> io::Result<Option<Pid>>,
+        hand_over: impl Fn(Pid) -> io::Result<()>,
     ) -> io::Result<Self> {
         let start = Instant::now();
         let (out, stdout) = io::pipe()?;
         let (err, stderr) = io::pipe()?;
+        let (cancel, stop) = io::pipe()?;
+        let cancel_err = cancel.try_clone()?;
+        let stop = Arc::new(stop);
+        let (alive, done) = mpsc::channel();
         let mut job = launch(
             commands,
             env,
             label,
             mode,
             Some(&(stdout, Some(stderr))),
-            |_, _| Ok(None),
+            prepare,
+            hand_over,
         )?;
         let guard = job.guard.take();
         Ok(Self {
             job,
             start,
-            out: collect(out, guard.clone()),
-            err: collect(err, guard),
+            stop: Arc::downgrade(&stop),
+            out: collect(out, guard.clone(), cancel, alive.clone(), stop.clone()),
+            err: collect(err, guard, cancel_err, alive, stop),
+            done,
         })
     }
 
@@ -824,7 +909,18 @@ impl Capture {
         cancel: bool,
         interrupted: impl Fn() -> bool,
     ) -> Result<Output, String> {
-        let status = self.job.finish_managed(cancel, interrupted);
+        let status = self.job.finish_managed(cancel, &interrupted);
+        // Wait for EOF, but let an interrupt abandon pipes held by descendants.
+        // Never signal those processes: they may share the caller's group.
+        let tick = Duration::from_millis(20);
+        let mut cut = false;
+        while !cut && self.done.recv_timeout(tick) == Err(mpsc::RecvTimeoutError::Timeout) {
+            cut = interrupted();
+        }
+        if cut && let Some(stop) = self.stop.upgrade() {
+            // This can fail only if both readers have just ended.
+            let _ = (&*stop).write_all(b".");
+        }
         let end = self
             .job
             .progress
@@ -842,6 +938,10 @@ impl Capture {
         // Always join both readers, even when one exceeded the limit.
         let stdout = read(self.out);
         let stderr = read(self.err);
+        if cut {
+            // Incomplete output must not become a result.
+            return Err("中断しました".into());
+        }
         Ok(Output {
             status: status?,
             interrupted: self.job.interrupted(),

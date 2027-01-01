@@ -45,6 +45,7 @@ pub(super) fn open(
         Mode::Stream,
         Some(&(write, None)),
         |_, _| Ok(None),
+        |_| Ok(()),
     )
     .map_err(|e| e.to_string())?;
     let entry = shell
