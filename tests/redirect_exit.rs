@@ -139,6 +139,38 @@ fn unsupported_descriptors_fail_before_any_effect() {
 }
 
 #[test]
+fn missing_stdout_descriptor_targets_fail_before_any_effect() {
+    for op in ["1>", "1>>"] {
+        for script in [
+            "touch ran\nprintf x OP\n",
+            "exit 0\nprintf x OP\n",
+            "touch ran >keep\nprintf x OP | cat\n",
+            "touch ran\nprintf x OP >keep\n",
+            "touch ran\nfalse && printf x OP\n",
+            "touch ran\nif 0 > 1 {\nprintf x OP\n}\n",
+            "touch ran\nfn bad {\nprintf x OP\n}\nbad >keep\n",
+            "touch ran\ntry: printf x OP\n",
+            "touch ran\nlet r = (printf x OP).stdout\n",
+            "touch ran\nlet r = spawn printf x OP\n",
+            "touch ran\nfor x in stream lines printf x OP {\ntrue\n}\n",
+        ] {
+            let script = script.replace("OP", op);
+            for check in [true, false] {
+                let dir = tempdir().unwrap();
+                fs::write(dir.path().join("keep"), "before").unwrap();
+                let output = rush(dir.path(), &script, check);
+                let case = format!("{script:?} check={check}: {output:?}");
+                assert!(!output.status.success(), "{case}");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(stderr.contains("ファイル名が必要です"), "{case}");
+                assert_eq!(fs::read(dir.path().join("keep")).unwrap(), b"before");
+                assert!(!dir.path().join("ran").exists(), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn exit_accepts_only_byte_statuses_in_both_contexts() {
     let stage = |body: &str| format!("fn e {{\n{body}\n}}\nprintf x | e\n");
     for value in ["-1", "256", "257", "99999999999999999999", "text"] {

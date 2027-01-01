@@ -545,9 +545,11 @@ fn condition_command<'a>(
     })
 }
 
-// Reject `$cmd arg` and unsupported redirects before running any statement.
-// Other syntax errors keep their diagnostics from the pipeline parser, which
-// also enforces these rules.
+const MISSING_TARGET: &str = "ファイル名が必要です";
+
+// Reject `$cmd arg`, unsupported redirects and missing 1>/1>> targets before
+// running any statement. Other syntax errors keep their diagnostics from the
+// pipeline parser, which also enforces these rules.
 fn validate_programs(line: &str, function: &dyn Fn(&str) -> bool) -> Result<(), String> {
     use crate::word::{STDERR_MERGE_ONLY, UNSUPPORTED_REDIRECT};
     let mut found = false;
@@ -560,7 +562,7 @@ fn validate_programs(line: &str, function: &dyn Fn(&str) -> bool) -> Result<(), 
         return Err(crate::word::VALUE_AS_COMMAND.into());
     }
     match walked {
-        Err(e) if e == UNSUPPORTED_REDIRECT || e == STDERR_MERGE_ONLY => {
+        Err(e) if e == UNSUPPORTED_REDIRECT || e == STDERR_MERGE_ONLY || e == MISSING_TARGET => {
             Err(format!("構文エラー: {e}"))
         }
         _ => Ok(()),
@@ -636,6 +638,9 @@ fn each_command<'a>(
                 }
                 let word = scan(&mut path.chars().peekable(), false, delimiter)?;
                 if word.source.is_empty() {
+                    if matches!(op, "1>" | "1>>") {
+                        return Err(MISSING_TARGET.into());
+                    }
                     return Err("転送先が必要です".into());
                 }
                 let after = path[word.source.len()..].trim_start_matches(SPACE);
