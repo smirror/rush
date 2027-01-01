@@ -24,7 +24,7 @@ Alias names can contain letters, digits, and `_`, but cannot start with a digit.
 
 - Use `export NAME=VALUE` or `export NAME VALUE` to pass a value to future child processes. Remove it with `unset NAME`.
 - To read an environment variable, pass it as a single unquoted argument, as in `echo $env.PROJECT`. `$name` still refers to a rush variable.
-- `export PATH=/bin:/usr/bin` replaces the entire PATH. To add one directory to the existing PATH, use `path prepend DIR` at the front or `path append DIR` at the end. In `export PATH=~/bin:$PATH`, both `~` and `$PATH` are embedded in a word and stay literal.
+- `export PATH=/bin:/usr/bin` replaces the entire PATH. To add one directory to the existing PATH, use `path prepend DIR` at the front or `path append DIR` at the end. rush leaves `~` literal in `~/.rushrc`. Writing `:$PATH` does not insert the existing PATH.
 
 ### Prepare the settings file
 
@@ -66,15 +66,17 @@ rush looks up names only when you press Tab. It never runs commands to test them
 - rush checks the first 32 directories on PATH. Search limits are 4,096 entries per directory, 8,192 entries total, 100 candidates, and 8 levels of links.
 - rush checks a 30 ms budget at each step and may stop early. It cannot limit the duration of an individual OS call.
 
-## Use your home directory
+## Refer to your home directory
 
-An unquoted `~` or leading `~/` in a command word expands to the current `$env.HOME`. For example, `mv sample ~` moves `sample` into your home directory. Spaces in the home path stay in the same argument. You can quote the rest of a path, as in `cat ~/'my notes'`. This also works in redirections and patterns such as `~/*.txt`. If HOME is unset or isn't absolute, rush reports an error before running the command.
+`mv sample ~` moves `sample` into your home directory. When you pass `~` or an unquoted path starting with `~/`, rush replaces `~` with the current `HOME` at execution time. Spaces and wildcard characters such as `*` in `HOME` are part of the path. In `ls ~/*.rs`, only `*.rs` is a pattern. If `HOME` is unset, empty, or doesn't point to an existing directory, rush rejects the command before it can rename or overwrite a file.
 
-Use `'~'` or `\~` for a literal tilde. The forms `~user`, values passed through variables or `argv`, and settings read from `~/.rushrc` stay literal.
+`'~'`, `"~/file"`, `\~`, and `~user` stay literal. rush also leaves `~` unchanged in values from variables or `argv`, redirection targets, and `~/.rushrc` settings. If Tab completes a path inside a local directory named `~`, it inserts `./~/` to keep that path local.
 
 ## Match filenames with wildcards
 
 When you submit a line such as `ls *.rs src/*.rs`, rush expands `*` and `?` in unquoted arguments to matching filenames. To include dotfiles, specify the leading `.` explicitly.
+
+`.*` and `.?*` match real hidden files and directories. Wildcards never match `.` or `..`, so `.*/*` searches only inside hidden directories. You can still write `.` and `..` explicitly, as in `./.*` and `../*.rs`.
 
 No matches, more than 4,096 matches, and recursive `**` are errors. rush does not expand `'*.rs'`, `\*.rs`, variable values, or redirection targets. It skips searches in conditional branches that do not run.
 

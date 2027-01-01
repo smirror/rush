@@ -570,6 +570,7 @@ impl Live {
         // Never apply an edit to a prefix inside an already closed expression
         // when the cursor is in its .field() suffix or block delimiter.
         let offset = command.as_ptr() as usize - line.as_ptr() as usize;
+        let condition = line[..offset].trim_matches([' ', '\t']) == "if";
         if tab && offset + command.len() != line.len() {
             return Ok(None);
         }
@@ -595,11 +596,13 @@ impl Live {
             }
             tokens += 1;
             let at = offset + command.len() - rest.len();
-            let op = [
-                "2>&1", "2>>", "2>", ">>", ">", "<<<", "<", "&&", "||", "|", "&", ";", "\n", "\r",
-            ]
-            .into_iter()
-            .find(|op| rest.starts_with(op) && (edit.redirect.is_none() || !op.starts_with('2')));
+            let op = crate::word::redirect_prefix(rest, condition)
+                .filter(|op| edit.redirect.is_none() || !op.starts_with(['2', 'o']))
+                .or_else(|| {
+                    ["&&", "||", "|", "&", ";", "\n", "\r"]
+                        .into_iter()
+                        .find(|op| rest.starts_with(op))
+                });
             if let Some(op) = op {
                 if let Some((_, pos)) = edit.redirect {
                     return Err(Issue::Syntax(pos, "リダイレクト先が必要です"));
@@ -617,7 +620,7 @@ impl Live {
                             .redirects
                             .push_str(" 2>&1（標準エラーを標準出力へ）");
                     }
-                    "2>>" | "2>" | ">>" | ">" | "<" | "<<<" => {
+                    "2>>" | "2>" | "o>>" | "o>" | ">>" | ">" | "<" | "<<<" => {
                         if upstream.is_none() {
                             match op {
                                 "<" => input_kind = "<file",
@@ -675,11 +678,11 @@ impl Live {
                     if value.is_empty() {
                         return Err(Issue::Syntax(at, "ファイル名が空です"));
                     }
-                    edit.stage.overwrite |= matches!(op, ">" | "2>");
+                    edit.stage.overwrite |= matches!(op, ">" | "o>" | "2>");
                     let effect = match op {
                         "<" => "読取",
                         "<<<" => "バイト列入力",
-                        ">>" | "2>>" => "追記",
+                        ">>" | "o>>" | "2>>" => "追記",
                         _ => "上書き",
                     };
                     edit.stage
@@ -1269,6 +1272,8 @@ mod tests {
             ("find . -delete", "警告: 検索結果を削除"),
             ("git reset --hard", "警告: 変更を破棄"),
             ("echo x 2>err", "警告: 上書き"),
+            ("if echo x o>out", "警告: 上書き"),
+            ("if echo x | cat o>>log", "追記"),
             ("sed -i s/a/b/ f", "警告: 直接編集"),
             ("jq . | jq .", "[JSON]"),
             ("jq -r . | gzip -d", "型注意: テキスト"),
@@ -1285,6 +1290,8 @@ mod tests {
         for line in [
             "rm -i -- -rf",
             "echo x >>log",
+            "echo x o>>log",
+            r"echo 'o>out' o\>file",
             "jq --unknown . | gunzip",
             "gzip -c f | jq -n .",
             "gzip -c f | grep x file",
@@ -1345,6 +1352,8 @@ mod tests {
             ("cat &&", "5文字目: 右側"),
             ("cat ||", "5文字目: 右側"),
             ("cat 2>> ", "5文字目: リダイレクト"),
+            ("cat o>", "6文字目: リダイレクト"),
+            ("if cat o>", "8文字目: リダイレクト"),
             ("cat > | rm", "5文字目: リダイレクト"),
         ] {
             assert!(preview(line).contains(message), "{line}");
@@ -1363,6 +1372,9 @@ mod tests {
         assert_eq!(tab("chmod 755 ."), (10, words(&["./"])));
         assert_eq!(tab("rm -"), (3, words(&["-i", "--"])));
         assert_eq!(tab("chmod >"), (7, words(&["./"])));
+        assert_eq!(tab("chmod o>"), (8, words(&["./"])));
+        assert_eq!(tab("chmod o>>."), (9, words(&["./"])));
+        assert_eq!(tab("if chmod o>"), (11, words(&["./"])));
         assert!(tab("mystery 7").1.is_empty());
         assert!(tab("rm 'a|ch").1.is_empty());
         assert!(live.complete("chmod", 2, &ctx).unwrap().1.is_empty());

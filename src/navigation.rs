@@ -30,10 +30,11 @@ impl Visits {
         }
         Ok(())
     }
-    pub fn show(&self) {
+    pub fn show(&self) -> Result<(), String> {
         for (i, path) in self.0.iter().enumerate() {
-            println!("{} {path:?}", i + 1);
+            crate::helper::outln!("{} {path:?}", i + 1)?;
         }
+        Ok(())
     }
     pub fn jump(&mut self, query: &str) -> Result<(), String> {
         let target = match query.parse::<usize>() {

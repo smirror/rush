@@ -57,18 +57,24 @@ def daily(home):
     (root / 'src').mkdir()
     for name in ['a.rs', 'b c.rs', '.hidden.rs', 'src/inside.rs', 'data set.txt']:
         (root / name).write_text('file-ok')
+    (root / '~').mkdir()
+    (root / '~' / 'file').write_text('local-tilde')
+    (root / 'file').write_text('home-file')
     (root / 'foo|touch bad').write_text('arg-ok')
     (root / 'noexec').write_text('no')
     exe = root / 'rushunique'
     exe.write_text('#!/bin/sh\necho found-unique\n')
     exe.chmod(0o700)
-    (root / '.rushrc').write_text(f"path prepend '{root.resolve()}'\n")
+    (root / '.rushrc').write_text(f"path prepend '{root.resolve()}'\nexport RUSH_LITERAL ~/file\n")
 
     def check(fd, command, until):
         assert 'found-unique' in command('rushuniq\t')
         assert 'file-ok' in command('cat data\t')
         assert 'file-ok' in command('cat src/in\t')
         assert 'arg-ok' in command('cat foo\t')
+        assert 'local-tilde' in command('cat ~/fi\t')
+        assert 'home-file' in command('cat ~/file')
+        assert '~/file' in command('echo $env.RUSH_LITERAL')
         assert not (root / 'bad').exists()
         out = command("printf '<%s>' *.rs src/*.rs")
         assert '<a.rs><b c.rs><src/inside.rs>' in out and '.hidden' not in out, out[-200:]

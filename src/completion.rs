@@ -254,10 +254,7 @@ fn escape(text: &str) -> String {
     // Quote for both grammars: the statement layer recognizes parentheses
     // and block delimiters before the pipeline parser consumes backslashes.
     for c in text.chars() {
-        if (c == '~' && escaped.is_empty())
-            || c.is_whitespace()
-            || "\\\"'|&;<>$@*?[](){}#".contains(c)
-        {
+        if c.is_whitespace() || "\\\"'|&;<>$@*?[](){}#".contains(c) {
             escaped.push('\\');
         }
         escaped.push(c);
@@ -300,9 +297,11 @@ pub fn candidates(
         .into_iter()
         .map(|s| {
             let path = format!("{base}{s}");
-            // Preserve the operand even if the following editor text is a
-            // redirect: bare `2` next to `>` or `>>` selects stderr.
-            if !command && (path.starts_with('-') || path == "2") {
+            // Preserve the local entry Tab found: don't turn it into an
+            // option, a descriptor before `>`, or a HOME expansion.
+            if !command
+                && (path.starts_with('-') || path == "2" || path == "~" || path.starts_with("~/"))
+            {
                 escape(&format!("./{path}"))
             } else {
                 escape(&path)

@@ -52,7 +52,27 @@ Variable and function names start with an ASCII letter or `_`. Subsequent charac
 
 ## Choose a branch and iterate over an array
 
-When the condition is a command, `if` runs the first block if the exit status is zero. To compare values, put `==` or `!=` in the second word of the condition, with spaces on both sides, as in `if result.status == 0 {`. Comparisons accept scalar values such as numbers and strings. Type matters: the number `0` and the string `'0'` are different.
+An `if` condition can compare two values or test whether a command exits with status zero. **In the condition header, standalone `>` and `<` always compare values. Use `o>` to save standard output.**
+
+```rush
+let n = 3 + 2 * 4
+if $n - 1 > 5 {
+    printf 'large\n'
+}
+if pwd o> out {
+    printf 'saved\n'
+}
+```
+
+- **Arithmetic:** Put spaces around operators on the right of `let` or on either side of a comparison. `*`, `/` and `%` take precedence over `+` and `-`. Operators of equal precedence run left to right. Calculations use signed 64-bit integers and division truncates toward zero. Overflow and division by zero are errors. To start a calculation with a variable, write `let m = $n - 1`. `1-typo` is one word, not subtraction.
+- **Comparisons:** `==` and `!=` compare scalar values including their types, so `0` differs from `'0'`. Compare integers with `>`, `>=`, `<` or `<=`. The left side of `>` or `<` can be a bare variable name if defined, as in `if n < 10 {`. Start the left side of `<=` with an integer or a variable prefixed with `$`, as in `if $n <= 10 {`. To compare command output, save it with `let saved = (printf x).text()`, then test `if saved == 'x' {`.
+- **Redirection:** In an `if` condition header, `<` and `2>` never redirect. Where a numeric operand is expected, rush reads `2>` as the integer `2` followed by the comparison operator `>`, so `if 2>0 {` is valid. The operators `>>`, `2>>`, `2>&1` and `<<<` work as before. At the start of a word, `o>` overwrites and `o>>` appends. Change `if pwd > out {` to `if pwd o> out {`. This also applies after pipes and `&&`, as in `if true && pwd o> out {`. Quote a literal argument as `'o>'`. Redirects outside condition headers, including in block bodies, are unchanged. `printf '%s' o>out` writes the argument `o` to the file `out`.
+
+Both `--check` and normal execution reject commands such as `if grep -E ^[[]ERROR[]] < $input 2>$err {` before running the first statement. Use `if cat $input | grep -E ^[[]ERROR[]] 2>>$err {` instead. To find lines like `ERROR: message`, use `if cat $input | grep -E ^[[:upper:]]+[:] 2>>$err {`. In both examples, `2>>` appends standard error from `grep` to `$err` rather than overwriting the file.
+
+A comparison must span the entire condition header. The same pre-execution checks reject `if n!=0 {`, `if $n == 1 && $m == 2 {` and `if [ $n > 0 ] {`. After `&&`, `||` or a pipe, don't add a comparison such as `probe + 1 == 2`; nest `if` blocks instead. Ordinary test commands such as `if [ /tmp != /usr ] {` still work. Quote a comparison operator used as an argument, as in `'=='`. Use a path for a command that shares a name with a variable, as in `if ./n o> out {`. Hyphens in names and options still work, as in `if 7-zip -2 o> out {`.
+
+A function can read its caller's variables. In a function's conditions, rush therefore treats the name of every `let` binding, function parameter and loop variable in the script as a variable, regardless of definition order. At the prompt, you can also create a variable after defining a function. Before running each input, rush rechecks the functions it can call, including indirect calls.
 
 `for` visits array elements in order. It does not split strings on whitespace. Use a saved array with `for row in rows {`, or read and convert the input in one step with `for row in (cat data.json).json() {`.
 
@@ -78,6 +98,8 @@ printf '<%s>\n' $text $data.field
 - **Strings and integers:** Inside `'...'` or `"..."`, both `$` and `\` are literal. To include a quote character, enclose the string in the other kind of quote. Integers are signed 64-bit values.
 - **Variables:** Use `$name` to copy a value. You can omit `$` if a dot immediately follows the name, as in `result.status` or `data.field`. In comparisons and function arguments, a bare name also refers to a variable.
 - **Commands:** `let x = date` runs `date` rather than copying a variable named `date`. Apart from values and the special forms `spawn`, `await`, `cancel`, and `++` for concatenation, rush treats the right-hand side as a command and captures its result.
+
+Variables hold only values. rush never runs the contents of a variable as a command or function. Writing `$name` or `@pin` where a command name belongs, as in `$name arg`, is an error, including inside a pipeline or after `spawn`. The same applies to the command name you pass to `pin` or `alias`. To give a command a short name, use `alias` or a function. To run an external command named by an environment variable, pass it to `env`, as in `env $env.EDITOR memo.txt`.
 
 If a command name looks like a field reference, use parentheses to make your intent clear: `let x = (tool.exe)`. You can convert a result immediately with `(command).text()`. Parentheses cannot nest. Quote any argument that contains `)`.
 

@@ -305,6 +305,8 @@ fn unquoted_home_is_one_argument_and_mv_uses_the_directory() {
     let home = tmp.path().join("home [ab] ?");
     fs::create_dir(&work).unwrap();
     fs::create_dir(&home).unwrap();
+    fs::create_dir(work.join("~")).unwrap();
+    fs::write(home.join("saved.txt"), "ok").unwrap();
     fs::write(work.join("sample"), "ok").unwrap();
     fs::write(
         work.join("home.rush"),
@@ -333,12 +335,14 @@ printf '<%s>\n' ~/*.txt
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
         format!(
-            "<{h}>\n<{h}/file>\n<~>\n<~>\n<~>\n<~/file>\n<~other>\n<a/~>\n<~/from_variable>\n<~>\n<~/arg>\nsaved\n<{h}/my notes>\n<{h}/note.txt>\n"
+            "<{h}>\n<{h}/file>\n<~>\n<~>\n<~>\n<~/file>\n<~other>\n<a/~>\n<~/from_variable>\n<~>\n<~/arg>\nsaved\n<~/my notes>\n<{h}/saved.txt>\n"
         )
     );
     assert_eq!(fs::read(home.join("sample")).unwrap(), b"ok");
     assert!(!work.join("sample").exists());
-    assert!(!work.join("~").exists());
+    // Redirect targets are literal; only direct, unquoted arguments expand.
+    assert_eq!(fs::read(work.join("~/note.txt")).unwrap(), b"saved\n");
+    assert!(!home.join("note.txt").exists());
 }
 
 #[test]

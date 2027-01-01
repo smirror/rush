@@ -208,11 +208,13 @@ def alias_values(root):
         "alias make='alias'\nmake $spec",
         "alias make alias $spec\nmake",
         'fn make x {\nalias $x\n}\nmake spec',
-        "let cmd = 'alias'\n$cmd $spec",
     ]:
         r=run(root,base+definition+'\nsay')
         assert r.returncode==2 and b'alias NAME=' in r.stderr,(definition,r)
         assert not (root/'args').exists() and not (root/'wrong_call').exists()
+    r=run(root,base+"let cmd = 'alias'\n$cmd $spec\nsay")
+    assert r.returncode==2 and '変数や固定した値'.encode() in r.stderr,r
+    assert not (root/'args').exists() and not (root/'wrong_call').exists()
     for definition in ["alias say='record \"two words\"'",'alias say record $label',
                        "alias say record 'two words'"]:
         r=run(root,base+definition+'\nsay')
