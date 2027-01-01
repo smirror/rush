@@ -25,9 +25,22 @@ import quit_guard
 RUSH = Path('target/debug/rush').resolve()
 PYTHON = f"'{sys.executable}'"
 
+# Write to each held stream; record accepted byte counts and whether it is a pipe.
+PARTIAL = '''import os, signal, stat, sys, time
+
+def partial(mode):
+    written = []
+    for fd, name in ((1, 'stdout'), (2, 'stderr')):
+        if mode in (name, 'both'):
+            count = os.write(fd, f'partial-{name}'.encode())
+            written.append(f'{name}={count}:{stat.S_ISFIFO(os.fstat(fd).st_mode)}')
+    with open('partial', 'w') as f:
+        f.write(' '.join(written))
+
+'''
+
 # The direct child forks a grandchild that keeps the selected capture pipes.
-HOLDER = '''import os, signal, sys, time
-mode, timing = sys.argv[1:]
+HOLDER = PARTIAL + '''mode, timing = sys.argv[1:]
 signal.alarm(20)
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 with open('direct', 'w') as f:
@@ -42,6 +55,8 @@ if os.fork() == 0:
         os.dup2(null, 2)
     if mode == 'stderr':
         os.dup2(null, 1)
+    if timing != 'late':
+        partial(mode)
     with open('holder.tmp', 'w') as f:
         f.write(str(os.getpid()))
     os.rename('holder.tmp', 'holder')
@@ -142,11 +157,19 @@ sys.stdin.read()
 '''
 
 # A grandchild in its own session keeps the capture pipes beyond group signals.
-DETACH = '''import os, signal, time
+DETACH = PARTIAL + '''mode = sys.argv[1] if sys.argv[1:] else 'both'
 signal.alarm(20)
+with open('direct', 'w') as f:
+    f.write(str(os.getpid()))
 if os.fork() == 0:
     os.setsid()
     signal.alarm(20)
+    null = os.open(os.devnull, os.O_WRONLY)
+    if mode == 'stdout':
+        os.dup2(null, 2)
+    if mode == 'stderr':
+        os.dup2(null, 1)
+    partial(mode)
     with open('holder.tmp', 'w') as f:
         f.write(str(os.getpid()))
     os.rename('holder.tmp', 'holder')
@@ -181,6 +204,19 @@ def alive(pid):
     return True
 
 
+def exited(pid):
+    # A zombie has exited too, even if its parent has not reaped it yet.
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
+                           capture_output=True, text=True, timeout=5).stdout.strip()
+    return not state or state.startswith('Z')
+
+
+def partial_record(mode):
+    # What PARTIAL records when every held stream is a capture pipe.
+    return ' '.join(f'{name}={len(name) + 8}:True'
+                    for name in ('stdout', 'stderr') if mode in (name, 'both'))
+
+
 def script(home, source, setup=dispositions):
     (Path(home) / 'script.rush').write_text(source)
     with open(Path(home) / 'log', 'wb') as log:
@@ -196,7 +232,7 @@ def stop(process):
     process.wait(timeout=5)
 
 
-def interrupted_capture(prefix, mode, timing, unread_stdin=False):
+def interrupted_capture(prefix, mode, timing, unread_stdin=False, delay=0):
     with tempfile.TemporaryDirectory(prefix='rush-signals-') as home:
         root = Path(home)
         (root / 'holder.py').write_text(HOLDER)
@@ -210,14 +246,24 @@ def interrupted_capture(prefix, mode, timing, unread_stdin=False):
         try:
             wait_until((root / 'holder').exists)
             holder = int((root / 'holder').read_text())
+            wrote = (root / 'partial').read_text()
+            # The pipe check applies to `let`, which captures both streams.
+            if prefix == 'let result =':
+                assert wrote == partial_record(mode), wrote
+            gone = None
             if timing == 'exited':
                 direct = int((root / 'direct').read_text())
                 wait_until(lambda: not alive(direct))
+                gone = time.monotonic()
+                time.sleep(delay)
+            assert process.poll() is None and alive(holder), 'capture ended early'
             started = time.monotonic()
             os.killpg(process.pid, signal.SIGINT)
             code = process.wait(timeout=3)
             elapsed = time.monotonic() - started
-            print(f'SIGINT -> return {elapsed:.3f}s ({code}): {prefix} {mode} {timing}')
+            after = '' if gone is None else f' {started - gone:.3f}s after direct exit'
+            print(f'SIGINT{after} -> return {elapsed:.3f}s ({code}): '
+                  f'{prefix} {mode} {timing}, wrote {wrote}')
             assert code == 130, (prefix, mode, timing, code, (root / 'log').read_bytes())
             assert not (root / 'next').exists(), 'script continued'
             assert alive(holder), 'shell killed a descendant'
@@ -542,6 +588,43 @@ def detached_holders():
                 os.kill(holder, signal.SIGKILL)
 
 
+def interrupted_reassignment(mode, delay):
+    holders = []
+
+    def check(root, fd, shell, send, command, until):
+        command('let prior = printf original')
+        send(f'let prior = env {PYTHON} detach.py {mode}')
+        wait_until((root / 'holder').exists)
+        holders.append(int((root / 'holder').read_text()))
+        wrote = (root / 'partial').read_text()
+        assert wrote == partial_record(mode), wrote
+        direct = int((root / 'direct').read_text())
+        wait_until(lambda: exited(direct))
+        gone = time.monotonic()
+        time.sleep(delay)
+        assert alive(holders[0]), 'holder died before Ctrl+C'
+        started = time.monotonic()
+        os.write(fd, b'\x03')
+        until(b'%> ')
+        elapsed = time.monotonic() - started
+        assert elapsed < 3, elapsed
+        assert os.tcgetpgrp(fd) == shell
+        assert alive(holders[0]), 'shell killed a detached holder'
+        command('cat <<< $prior.stdout > verified')
+        assert (root / 'verified').read_bytes() == b'original'
+        print(f'Ctrl+C {started - gone:.3f}s after direct exit -> prompt {elapsed:.3f}s: '
+              f'reassignment {mode}, wrote {wrote}, previous value kept')
+        send('exit 0')
+
+    try:
+        session({'detach.py': DETACH}, check)
+    finally:
+        for holder in holders:
+            if alive(holder):
+                os.kill(holder, signal.SIGKILL)
+            wait_until(lambda: exited(holder))
+
+
 def tty_quit():
     session({'sleeper.py': SLEEPER}, wait_survives, expected=131)
 
@@ -560,8 +643,9 @@ if __name__ == '__main__':
         QUIT_SCENARIOS[sys.argv[1]][0]()
         sys.exit()
     for mode in ('stdout', 'stderr', 'both'):
-        for timing in ('exited', 'alive'):
-            interrupted_capture('let result =', mode, timing)
+        for delay in (0.05, 0.40):
+            interrupted_capture('let result =', mode, 'exited', delay=delay)
+        interrupted_capture('let result =', mode, 'alive')
         delayed_capture(mode, True)
         delayed_capture(mode, False)
     interrupted_capture('pin data', 'both', 'exited')
@@ -584,3 +668,7 @@ if __name__ == '__main__':
     session({'writer.py': WRITER, 'reader.py': READER}, stopped_stage)
     detached_holders()
     print('PASS: stopped stages and detached holders do not strand captures')
+    for mode in ('stdout', 'stderr', 'both'):
+        for delay in (0.05, 0.40):
+            interrupted_reassignment(mode, delay)
+    print('PASS: interrupted reassignment keeps the previous value')
