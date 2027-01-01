@@ -47,6 +47,19 @@ pub fn validate_alias(cmd: &Command) -> Result<(), String> {
         if cmd.first_list.is_some() {
             return Err("別名の定義にリスト展開は使えません".into());
         }
+        // The definition is stored as plain words, so check every position
+        // that can become a command name later: `alias NAME COMMAND`,
+        // `alias NAME pin PIN COMMAND` and `alias NAME alias NAME2 COMMAND`.
+        let mut command = 1;
+        while let Some(word) = cmd.args.get(command) {
+            if cmd.values.contains(&command) {
+                return Err(crate::word::VALUE_AS_COMMAND.into());
+            }
+            if !matches!(word.as_str(), "pin" | "alias") {
+                break;
+            }
+            command += 2;
+        }
         if cmd.args.len() == 1 && !cmd.literal_alias {
             return Err("alias NAME=... は直接記述してください。値を渡す場合は alias NAME COMMAND ARG ... を使います".into());
         }

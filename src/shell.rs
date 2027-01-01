@@ -342,12 +342,16 @@ impl Shell {
                     *pos -= 2;
                 }
                 if let Err(error) = dispatch::pin_usage(&first.args, plan.background) {
-                    eprintln!("rush: {error}");
+                    let _ = writeln!(io::stderr().lock(), "rush: {error}");
                     self.status = 1;
                     continue;
                 }
+                if first.values.contains(&1) {
+                    return Err(crate::word::VALUE_AS_COMMAND.into());
+                }
                 let name = first.args.remove(0);
                 first.program = first.args.remove(0);
+                first.values.clear(); // positions no longer match
                 dispatch::resolve(&first.program, &self.settings.aliases, |n| {
                     vars.has_function(n)
                 })
@@ -374,7 +378,8 @@ impl Shell {
             self.status = match self.pipeline(line, plan, inputs, pin, vars) {
                 Ok(status) => status,
                 Err(e) => {
-                    eprintln!("rush: {e}");
+                    // stderr may have been sent to the same closed pipe as stdout.
+                    let _ = writeln!(io::stderr().lock(), "rush: {e}");
                     1
                 }
             };
@@ -477,7 +482,7 @@ impl Shell {
         }
         let id = self.next_id;
         self.next_id += 1;
-        eprintln!("[{id}] {} {}", job.pgid, job.label);
+        let _ = writeln!(io::stderr().lock(), "[{id}] {} {}", job.pgid, job.label);
         self.jobs.insert(id, (job, inputs));
         Ok(if plan.background {
             0
@@ -519,7 +524,7 @@ impl Shell {
                     .join(".rushrc");
                 self.settings.reload(&path)?;
             }
-            Action::Dirs => self.visits.show(),
+            Action::Dirs => self.visits.show()?,
             Action::Jump(query) => self.visits.jump(query)?,
             Action::Exit(code) => {
                 let code = code.unwrap_or(self.status);
@@ -528,7 +533,7 @@ impl Shell {
             }
             Action::Jobs => {
                 for (id, (job, _)) in &self.jobs {
-                    println!("[{id}] {:?} {} {}", job.state(), job.pgid, job.label);
+                    crate::helper::outln!("[{id}] {:?} {} {}", job.state(), job.pgid, job.label)?;
                 }
             }
             Action::Job(action, id) => {
@@ -671,6 +676,21 @@ impl Shell {
 mod stream;
 
 impl Host for Shell {
+    fn visit_programs(
+        &self,
+        line: &str,
+        known: &dyn Fn(&str) -> bool,
+        visit: &mut dyn FnMut(&str),
+    ) {
+        if let Ok(plans) = parser::parse_with(line, known) {
+            for plan in plans {
+                for cmd in plan.commands {
+                    visit(&cmd.program.source);
+                }
+            }
+        }
+    }
+
     fn single_pipeline(&self, line: &str, vars: &Variables) -> bool {
         parser::capture(line, &|name| vars.has_function(name)).is_ok()
     }

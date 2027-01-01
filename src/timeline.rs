@@ -142,6 +142,7 @@ impl Timeline {
         }
     }
     pub fn show(&self, cmd: &str, args: &[String]) -> Result<(), String> {
+        use crate::helper::outln;
         match (cmd, args) {
             ("timeline", []) => {
                 for e in &self.entries {
@@ -150,7 +151,7 @@ impl Timeline {
                         Some(n) => format!("error {n}"),
                         None => format!("job {} 未回収", e.job.unwrap_or_default()),
                     };
-                    println!("#{} {result} {}ms {}", e.id, e.elapsed, e.label);
+                    outln!("#{} {result} {}ms {}", e.id, e.elapsed, e.label)?;
                 }
             }
             ("flow", [] | [_]) => {
@@ -163,11 +164,11 @@ impl Timeline {
                 .ok_or("flow: 記録なし")?;
                 for (i, line) in entry.flow.lines().enumerate() {
                     match entry.stages.get(i).map(|s| s.get()) {
-                        None => println!("{line}"),
-                        Some(None) => println!("{line} [未回収]"),
-                        Some(Some((_, Some(sig)))) => println!("{line} [signal {sig}]"),
-                        Some(Some((code, None))) => println!("{line} [exit {code}]"),
-                    }
+                        None => outln!("{line}"),
+                        Some(None) => outln!("{line} [未回収]"),
+                        Some(Some((_, Some(sig)))) => outln!("{line} [signal {sig}]"),
+                        Some(Some((code, None))) => outln!("{line} [exit {code}]"),
+                    }?;
                 }
             }
             _ => return Err("usage: timeline | flow [NUMBER]".into()),

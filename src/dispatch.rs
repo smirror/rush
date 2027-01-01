@@ -182,6 +182,9 @@ impl Decision<'_> {
             if let Some(pos) = &mut cmd.first_list {
                 *pos += words.len() - 1;
             }
+            for pos in &mut cmd.values {
+                *pos += words.len() - 1;
+            }
             cmd.args.splice(0..0, words[1..].iter().cloned());
         }
         Ok(())

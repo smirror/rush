@@ -29,6 +29,8 @@ unpin dir
 
 You can keep up to 16 pins of up to 4 MiB each. `pins` lists names and byte counts. Use `unpin NAME` to free a slot.
 
+If a built-in such as `pin` or `table` can't write to standard output, for example because the program reading from rush has exited, the built-in returns status 1. If `pin` can't write its confirmation, it leaves any previous result under that name intact. To stop a script on failure, use `try:`, as in `try: table rows json`.
+
 `recall NAME` shows the first 12 lines, up to about 120 bytes per line. It marks omissions with `…`, escapes control characters, and displays lines that are not valid UTF-8 byte by byte. Comparisons and subsequent commands always use the original bytes, regardless of how the preview looks.
 
 ### Find differences

@@ -27,6 +27,8 @@ Matching ignores ASCII case. It favors literal prefix matches, then matches that
 
 Press Ctrl+J to insert a newline in the editing buffer. For example, type `echo one`, press Ctrl+J, type `echo two`, and press Enter to submit both lines. Ctrl+C discards the entire buffer.
 
+If your terminal marks the start and end of a paste (bracketed paste), even a trailing newline stays in the editor. Review the text, then press Enter to run it or Ctrl+C to discard it. Without those markers, each Enter submits a line, even when several lines arrive at once.
+
 Write a statement on each line, as in a script. You cannot insert arbitrary line breaks inside an unfinished quoted string or pipeline.
 
 [Live previews and Tab completion](live.md) apply to the line containing the cursor. If you type `echo one`, press Ctrl+J, and use Tab on `cat ,wsm` on the next line, the first line stays unchanged. Completion is unavailable inside quotes, in comments, or on suffixes such as `.text()` after a closed command expression.

@@ -70,6 +70,8 @@ rush looks up names only when you press Tab. It never runs commands to test them
 
 When you submit a line such as `ls *.rs src/*.rs`, rush expands `*` and `?` in unquoted arguments to matching filenames. To include dotfiles, specify the leading `.` explicitly.
 
+`.*` and `.?*` match real hidden files and directories. Wildcards never match `.` or `..`, so `.*/*` searches only inside hidden directories. You can still write `.` and `..` explicitly, as in `./.*` and `../*.rs`.
+
 No matches, more than 4,096 matches, and recursive `**` are errors. rush does not expand `'*.rs'`, `\*.rs`, variable values, or redirection targets. It skips searches in conditional branches that do not run.
 
 ## Troubleshoot command failures
