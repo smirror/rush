@@ -95,8 +95,10 @@ fn is_a_tty(fd: RawFd) -> bool {
     isatty(fd).unwrap_or(false)
 }
 
-#[cfg(any(not(feature = "buffer-redux"), test))]
+#[cfg(test)]
 pub type PosixBuffer = ();
+#[cfg(all(not(feature = "buffer-redux"), not(test)))]
+pub struct PosixBuffer(BufReader<TtyIn>);
 #[cfg(all(feature = "buffer-redux", not(test)))]
 pub type PosixBuffer = buffer_redux::Buffer;
 #[cfg(not(test))]
@@ -250,8 +252,17 @@ impl PosixRawReader {
         pipe_reader: Option<PipeReader>,
     ) -> Self {
         let inner = TtyIn { fd, sigwinch_pipe };
-        #[cfg(any(not(feature = "buffer-redux"), test))]
+        #[cfg(test)]
         let (tty_in, _) = (BufReader::with_capacity(1024, inner), buffer);
+        // std's BufReader cannot detach its unread bytes. Keep the reader
+        // across prompts, but refresh the raw-mode descriptors each time.
+        #[cfg(all(not(feature = "buffer-redux"), not(test)))]
+        let tty_in = if let Some(PosixBuffer(mut reader)) = buffer {
+            *reader.get_mut() = inner;
+            reader
+        } else {
+            BufReader::with_capacity(1024, inner)
+        };
         #[cfg(all(feature = "buffer-redux", not(test)))]
         let tty_in = if let Some(buffer) = buffer {
             BufReader::with_buffer(buffer, inner)
@@ -728,6 +739,10 @@ impl PosixRawReader {
     }
 
     fn select(&mut self, single_esc_abort: bool) -> Result<Event> {
+        // select only sees kernel input, not bytes already in the reader.
+        if !self.tty_in.buffer().is_empty() {
+            return self.next_key(single_esc_abort).map(Event::KeyPress);
+        }
         let tty_in = self.as_fd();
         let sigwinch_pipe = self
             .tty_in
@@ -869,7 +884,12 @@ impl RawReader for PosixRawReader {
         cmd
     }
 
-    #[cfg(any(not(feature = "buffer-redux"), test))]
+    #[cfg(all(not(feature = "buffer-redux"), not(test)))]
+    fn unbuffer(self) -> Option<PosixBuffer> {
+        Some(PosixBuffer(self.tty_in))
+    }
+
+    #[cfg(test)]
     fn unbuffer(self) -> Option<PosixBuffer> {
         None
     }

@@ -1,6 +1,6 @@
 use crate::{
     helper::DynError,
-    language::{Host, Language, Output, Variables},
+    language::{Host, Language, Outcome, Output, Variables},
     live::Live,
     navigation::{Visits, git_label},
     parser::{self, Command, Gate, Pipeline},
@@ -103,7 +103,7 @@ fn builtin(cmd: &Command) -> bool {
 }
 
 /// Entry point after the stage helper has applied its ordered redirections.
-pub fn function_stage(payload: &[u8]) -> io::Result<std::process::ExitCode> {
+pub fn function_stage(payload: &[u8]) -> io::Result<(std::process::ExitCode, bool)> {
     let (call, settings, workspace, status, next_id): (
         crate::language::Call,
         Settings,
@@ -117,12 +117,13 @@ pub fn function_stage(payload: &[u8]) -> io::Result<std::process::ExitCode> {
     shell.status = status;
     // Never allow a job handle from the calling process to name a local job.
     shell.next_id = next_id;
-    let code = call.invoke(&mut shell).unwrap_or_else(|e| {
+    let (code, failed) = call.invoke(&mut shell).unwrap_or_else(|e| {
         eprintln!("rush: {e}");
-        2
+        (2, false)
     });
-    Ok(std::process::ExitCode::from(
-        shell.exit.unwrap_or(code) as u8
+    Ok((
+        std::process::ExitCode::from(shell.exit.unwrap_or(code) as u8),
+        failed,
     ))
 }
 
@@ -304,6 +305,11 @@ impl Shell {
             source.push('\n');
             if depth == 0 {
                 self.evaluate(language, &source);
+                // Piped input is incremental, but a failed try: ends the script,
+                // not just the line or block that happened to contain it.
+                if !interactive && language.failed.is_some() {
+                    break;
+                }
                 git = None;
                 source.clear();
             }
@@ -316,11 +322,12 @@ impl Shell {
         Ok(())
     }
 
-    fn execute(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
-        for plan in
-            parser::parse_with(line, &|name| vars.has_function(name)).map_err(|e| e.to_string())?
-        {
-            if self.exiting() {
+    fn execute(&mut self, line: &str, language: &mut Language) -> Result<Outcome, String> {
+        let plans = parser::parse_with(line, &|name| language.vars.has_function(name))
+            .map_err(|e| e.to_string())?;
+        let mut result = Outcome::status(self.status);
+        for plan in plans {
+            if self.exiting() || language.failed.is_some() {
                 break;
             }
             if (plan.gate == Gate::Failure && self.status == 0)
@@ -328,6 +335,22 @@ impl Shell {
             {
                 continue;
             }
+            // && and || select pipelines; they don't create a process boundary.
+            if let [cmd] = plan.commands.as_slice()
+                && !plan.background
+                && cmd.redirects.is_empty()
+                && cmd.bytes.is_none()
+                && language.vars.has_function(&cmd.program.source)
+            {
+                result = language.invoke(
+                    &cmd.program.source,
+                    cmd.args.iter().map(|word| word.source.as_str()),
+                    self,
+                )?;
+                self.status = result.code;
+                continue;
+            }
+            let vars = &language.vars;
             let (mut plan, inputs) = self.resolve(plan, vars)?;
             let first = &mut plan.commands[0];
             let record = !matches!(first.program.as_str(), "timeline" | "flow");
@@ -342,12 +365,17 @@ impl Shell {
                     *pos -= 2;
                 }
                 if let Err(error) = dispatch::pin_usage(&first.args, plan.background) {
-                    eprintln!("rush: {error}");
+                    let _ = writeln!(io::stderr().lock(), "rush: {error}");
                     self.status = 1;
+                    result = Outcome::status(self.status);
                     continue;
+                }
+                if first.values.contains(&1) {
+                    return Err(crate::word::VALUE_AS_COMMAND.into());
                 }
                 let name = first.args.remove(0);
                 first.program = first.args.remove(0);
+                first.values.clear(); // positions no longer match
                 dispatch::resolve(&first.program, &self.settings.aliases, |n| {
                     vars.has_function(n)
                 })
@@ -371,19 +399,21 @@ impl Shell {
             let mode = self.mode(plan.background);
             let entry = record.then(|| self.timeline.begin(&plan, mode, output));
             let job = self.next_id;
-            self.status = match self.pipeline(line, plan, inputs, pin, vars) {
+            self.status = match self.pipeline(line, plan, inputs, pin, language) {
                 Ok(status) => status,
                 Err(e) => {
-                    eprintln!("rush: {e}");
+                    // stderr may have been sent to the same closed pipe as stdout.
+                    let _ = writeln!(io::stderr().lock(), "rush: {e}");
                     1
                 }
             };
+            result = Outcome::status(self.status);
             if let Some(id) = entry {
                 self.timeline
                     .finish(id, self.status, self.jobs.contains_key(&job).then_some(job));
             }
         }
-        Ok(self.status)
+        Ok(result)
     }
 
     fn pipeline(
@@ -392,7 +422,7 @@ impl Shell {
         plan: Pipeline,
         inputs: Inputs,
         pin: Option<String>,
-        vars: &Variables,
+        language: &mut Language,
     ) -> Result<i32, String> {
         if let Some(name) = pin {
             self.workspace.validate_name(&name)?;
@@ -417,7 +447,7 @@ impl Shell {
             {
                 return Err("組み込みコマンドは単独で使ってください".into());
             }
-            return self.builtin(&plan.commands[0], vars);
+            return self.builtin(&plan.commands[0], language);
         }
         let mode = self.mode(plan.background);
         let tty = self.terminal(mode == Mode::Foreground);
@@ -469,15 +499,12 @@ impl Shell {
                 job.wait()
             };
             if let State::Done(code) = state {
-                if job.interrupted() {
-                    INTERRUPTED.store(true, Ordering::Relaxed);
-                }
-                return Ok(code);
+                return Self::foreground_status(job, code, language);
             }
         }
         let id = self.next_id;
         self.next_id += 1;
-        eprintln!("[{id}] {} {}", job.pgid, job.label);
+        let _ = writeln!(io::stderr().lock(), "[{id}] {} {}", job.pgid, job.label);
         self.jobs.insert(id, (job, inputs));
         Ok(if plan.background {
             0
@@ -486,7 +513,21 @@ impl Shell {
         })
     }
 
-    fn builtin(&mut self, c: &Command, vars: &Variables) -> Result<i32, String> {
+    fn foreground_status(
+        mut job: runtime::Job,
+        code: i32,
+        language: &mut Language,
+    ) -> Result<i32, String> {
+        if job.interrupted() {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+        }
+        if code != 0 && job.function_aborted().map_err(|e| e.to_string())? {
+            language.failed = Some(code);
+        }
+        Ok(code)
+    }
+
+    fn builtin(&mut self, c: &Command, language: &mut Language) -> Result<i32, String> {
         if settings::directive(&c.program) {
             return self.settings.apply(c).map(|_| 0);
         }
@@ -507,7 +548,7 @@ impl Shell {
                 self.visits.change(&path)?;
             }
             Action::PinFrom(name, field) => {
-                self.workspace.pin(name, vars.bytes(field)?)?;
+                self.workspace.pin(name, language.vars.bytes(field)?)?;
             }
             Action::Timeline => {
                 self.timeline.show(&c.program, &c.args)?;
@@ -519,7 +560,7 @@ impl Shell {
                     .join(".rushrc");
                 self.settings.reload(&path)?;
             }
-            Action::Dirs => self.visits.show(),
+            Action::Dirs => self.visits.show()?,
             Action::Jump(query) => self.visits.jump(query)?,
             Action::Exit(code) => {
                 let code = code.unwrap_or(self.status);
@@ -528,7 +569,7 @@ impl Shell {
             }
             Action::Jobs => {
                 for (id, (job, _)) in &self.jobs {
-                    println!("[{id}] {:?} {} {}", job.state(), job.pgid, job.label);
+                    crate::helper::outln!("[{id}] {:?} {} {}", job.state(), job.pgid, job.label)?;
                 }
             }
             Action::Job(action, id) => {
@@ -553,11 +594,11 @@ impl Shell {
                     job.wait()
                 };
                 if let State::Done(code) = state {
-                    if action == "fg" && job.interrupted() {
-                        INTERRUPTED.store(true, Ordering::Relaxed);
-                    }
-                    self.jobs.remove(&id);
+                    let (job, _) = self.jobs.remove(&id).unwrap();
                     self.timeline.reaped(id, code);
+                    if action == "fg" {
+                        return Self::foreground_status(job, code, language);
+                    }
                     return Ok(code);
                 }
                 return Err(format!("job {id} stopped"));
@@ -671,6 +712,21 @@ impl Shell {
 mod stream;
 
 impl Host for Shell {
+    fn visit_programs(
+        &self,
+        line: &str,
+        known: &dyn Fn(&str) -> bool,
+        visit: &mut dyn FnMut(&str),
+    ) {
+        if let Ok(plans) = parser::parse_with(line, known) {
+            for plan in plans {
+                for cmd in plan.commands {
+                    visit(&cmd.program.source);
+                }
+            }
+        }
+    }
+
     fn single_pipeline(&self, line: &str, vars: &Variables) -> bool {
         parser::capture(line, &|name| vars.has_function(name)).is_ok()
     }
@@ -688,8 +744,8 @@ impl Host for Shell {
         self.stream_depth -= 1;
         self.timeline.finish(id, code, None);
     }
-    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
-        self.execute(line, vars)
+    fn run(&mut self, line: &str, language: &mut Language) -> Result<Outcome, String> {
+        self.execute(line, language)
     }
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String> {
         let plan = parser::capture(line, &|name| vars.has_function(name))?;

@@ -261,6 +261,23 @@ def interactive(root):
     print('PASS Ctrl+C/cancel: function stages including nested stream producer/body/spawn, child gone, REPL restored')
 
 
+def resume_redirect(root):
+    def check(fd, command, until):
+        command("fn stopfn {\nsh -c 'printf ready >&2; sleep 0.5'\ntry: false\n}")
+        for number, resume in [(1, 'fg 1 || touch wrong'), (2, 'try: fg 2')]:
+            command('stopfn > out', False)
+            until(b'ready')
+            os.write(fd, b'\x1a')
+            until(b'%> ')
+            assert f'[{number}] Stopped' in command('jobs')
+            output = command(resume)
+            assert output.count('try: 終了コード 1') == 1, output
+            assert not (root/'wrong').exists(), output
+            assert 'stopfn' not in command('jobs')
+    session(str(root), check)
+    print('PASS resumed redirected function still reports inner failure once')
+
+
 def pin_collision(root):
     (root/'.rushrc').write_text('path prepend .\n')
     dest = root/'out'
@@ -363,7 +380,7 @@ def preview(root):
 
 
 if __name__ == '__main__':
-    for case in (capture, short_circuit, quoted_atoms, resolved_spread, stages, interactive, pin_collision, preview):
+    for case in (capture, short_circuit, quoted_atoms, resolved_spread, stages, interactive, resume_redirect, pin_collision, preview):
         with tempfile.TemporaryDirectory(prefix='rush-functions-') as home:
             case(Path(home))
         assert not Path(home).exists()

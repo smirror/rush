@@ -1,5 +1,7 @@
 #[path = "../src/language.rs"]
 mod language;
+#[path = "../src/word.rs"]
+mod word;
 
 use language::{Host, Language, Variables};
 use std::{
@@ -230,13 +232,15 @@ printf unreachable
 struct Recorder(Vec<String>);
 
 impl Host for Recorder {
-    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+    fn run(&mut self, line: &str, lang: &mut Language) -> Result<language::Outcome, String> {
+        let vars = &lang.vars;
         if line == "invoke_stage" {
             let call = vars.bind_stage("f", ["'two words|$x'"].into_iter())?;
             let wire = serde_json::to_vec(&call).unwrap();
             return serde_json::from_slice::<language::Call>(&wire)
                 .unwrap()
-                .invoke(self);
+                .invoke(self)
+                .map(|(code, _)| language::Outcome::status(code));
         }
         assert!(
             !vars.has_function(line.split_ascii_whitespace().next().unwrap()),
@@ -247,7 +251,7 @@ impl Host for Recorder {
             None => line.to_owned(),
         };
         self.0.push(value);
-        Ok(0)
+        Ok(language::Outcome::status(0))
     }
 
     fn capture(&mut self, line: &str, _: &Variables, background: bool) -> Result<usize, String> {
@@ -329,9 +333,160 @@ fn job_actions_only_in_direct_language_positions() {
 }
 
 #[test]
+fn arithmetic_prefix_is_independent_of_operator_spacing() {
+    // All 25 pairs of operators and 16 placements of the four word breaks.
+    // The real executable tests separately assert command and file effects.
+    let ops = ['+', '-', '*', '/', '%'];
+    for a in ops {
+        for b in ops {
+            for mask in 0u8..16 {
+                let gap = |bit: u8| if mask & (1 << bit) == 0 { "" } else { " " };
+                for lhs in ["1", "n", "$n", "n.value", "$n.value", "-1"] {
+                    for rhs in [
+                        "2<0 2>existing",
+                        "n<0 2>existing",
+                        "$n<0 2>existing",
+                        "n.value<0 2>existing",
+                        "-1<0 2>existing",
+                        "2>0",
+                        "o>0",
+                        "2==3 2>existing",
+                        "n!=3 2>existing",
+                    ] {
+                        let src = format!(
+                            "let n = 3\nlet o = 2\nfirst\nif true && probe{}{a}{}{lhs}{}{b}{}{rhs} {{\n}}",
+                            gap(0),
+                            gap(1),
+                            gap(2),
+                            gap(3)
+                        );
+                        assert!(
+                            language::check(&src, 0, |_, _, _| Ok(()), &|_| false).is_err(),
+                            "{src}"
+                        );
+                        let mut host = Recorder::default();
+                        assert!(Language::default().eval(&src, &mut host).is_err(), "{src}");
+                        assert!(host.0.is_empty(), "{src}: {:?}", host.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn comparison_rhs_spacing_cannot_turn_a_value_into_a_redirect_path() {
+    // The command grammar sees only the first word as a path. Include
+    // every cut in the right-hand chain, in particular `0+ 1` and `n+ 1`.
+    for left in ["probe + 2>", "probe + o>", "probe +1+2<"] {
+        for first in ["0", "n", "$n", "n.value", "-1"] {
+            for a in ['+', '-', '*', '/', '%'] {
+                for b in ['+', '-', '*', '/', '%'] {
+                    for mask in 0u8..16 {
+                        let gap = |bit: u8| if mask & (1 << bit) == 0 { "" } else { " " };
+                        let src = format!(
+                            "let n = 3\nlet o = 2\nfirst\nif true && {left}{first}{}{a}{}1{}{b}{}n 2>existing {{\n}}",
+                            gap(0),
+                            gap(1),
+                            gap(2),
+                            gap(3)
+                        );
+                        assert!(
+                            language::check(&src, 0, |_, _, _| Ok(()), &|_| false).is_err(),
+                            "{src}"
+                        );
+                        let mut host = Recorder::default();
+                        assert!(Language::default().eval(&src, &mut host).is_err(), "{src}");
+                        assert!(host.0.is_empty(), "{src}: {:?}", host.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_redirect_cannot_introduce_a_missing_word_boundary() {
+    for suffix in ["o>out", "o>>out", "x o>out"] {
+        let source = format!("first\nif printf ok 2>&1{suffix} {{\n}}\n");
+        let mut host = Recorder::default();
+        assert!(language::check(&source, 0, |_, _, _| Ok(()), &|_| false).is_err());
+        assert!(Language::default().eval(&source, &mut host).is_err());
+        assert!(host.0.is_empty());
+    }
+}
+
+#[test]
+fn preview_keeps_comparison_operators_inside_quoted_command_paths() {
+    for op in ["==", "!="] {
+        for path in [
+            format!(r#"'./case" {op} x/probe'"#),
+            format!(r#""./case\" {op} x/probe""#),
+        ] {
+            for suffix in ["", " >> log"] {
+                let cmd = format!("{path}{suffix}");
+                let line = format!("if {cmd} {{");
+                assert_eq!(
+                    language::editing_command(&line),
+                    Some((cmd.as_str(), false)),
+                    "{line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn preview_does_not_offer_command_or_redirect_actions_for_comparisons() {
+    for line in [
+        r#"if "end\" == 'end\' {"#,
+        "let n = 2 * 3",
+        "let n = $m - 1",
+        "if 1 > 0 {",
+        "if $n - 1 > 3 {",
+        "if $n < 3 {",
+        "if n < 3 {",
+        "if 2>0 {",
+        "if $n + 2>0 {",
+        "if cat < file {",
+        "if true && cat 2>file {",
+        "if 1-typo-2+3 > existing {",
+        "if true && pwd > existing {",
+    ] {
+        assert_eq!(language::editing_command(line), None, "{line}");
+    }
+    for cmd in [
+        "7-zip -2 o> out",
+        "cat o>",
+        "printf '>' o> out",
+        "cat file 2>>errors",
+        "pwd>>'x < y'",
+        "pwd>>'x + 2>y'",
+        "pwd>>'x + 1 == 2>y'",
+        "pwd>>'x + 1 != 2>y'",
+        r#"pwd>>"x + 1 == 2>y""#,
+        r#"pwd>>"x + 1 != 2>y""#,
+        r#""pwd">>'x + 1 == 2>y'"#,
+        r#""pwd">>'x + 1 != 2>y'"#,
+        r#""pwd">>"x + 1 == 2>y""#,
+        r#""pwd">>"x + 1 != 2>y""#,
+        r"pwd>>x\ +\ 1\ ==\ 2\>y",
+        r"pwd>>x\ +\ 1\ !=\ 2\>y",
+        "cat file 2>&1",
+        "cat <<< $saved.stdout",
+    ] {
+        assert_eq!(
+            language::editing_command(&format!("if {cmd} {{")),
+            Some((cmd, false))
+        );
+    }
+}
+
+#[test]
 fn preview_selects_the_same_command_as_the_evaluator() {
     for (statement, background) in [
         ("let x = rm -rf victim", false),
+        ("let x = python3.12 -", false),
         ("let x=spawn rm -i victim", true),
         ("let x = (printf 'a)b' | cat).text()", false),
         (r"let x = (echo data >victim\).text\(\)).text()", false),
