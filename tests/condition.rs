@@ -153,7 +153,10 @@ fn escaped_quotes_keep_comparison_operators_inside_command_paths() {
 fn command_escapes_and_literal_comparison_backslashes_are_distinct() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    std::os::unix::fs::symlink("/usr/bin/printf", dir.join("a\" b")).unwrap();
+    // Keep the unusual command name without changing argv[0] for a multicall printf.
+    let probe = dir.join("a\" b");
+    fs::write(&probe, "#!/bin/sh\nexec /usr/bin/printf \"$@\"\n").unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
     let script = r#"if "end\" == 'end\' {
     printf literal
 }
@@ -174,6 +177,7 @@ if saved == 'x' {
     assert!(!dir.join("existing").exists());
     let out = run(dir, false);
     assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
     assert_eq!(out.stdout, b"literalpatha\" bdonesaved");
     assert_eq!(fs::read(dir.join("existing")).unwrap(), b"ok");
 
