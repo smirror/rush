@@ -158,7 +158,11 @@ Here `spawn` starts the pipeline and `await` waits for it to finish. The script 
 
 Define functions at the top level before calling them. Separate argument values with spaces and supply one per parameter. A function takes precedence over an external command of the same name. You can call it as a standalone statement or an `if` condition. Even functions with multiple statements can be captured or used as pipeline stages.
 
-`return` leaves the innermost function with status 0. Use `return 0` through `return 255` to specify a status. State changes inside a pipeline do not propagate to the parent shell. See [combining functions and commands](composition.md) for array expansion with `...$name`, concatenation with `++`, stopping on failure with `try:`, and reading output incrementally with `stream`.
+`return` leaves the innermost function with status 0. Use `return 0` through `return 255` to specify a status.
+
+`&&` and `||` short-circuit as usual. A foreground function call without a pipe, redirection, or capture runs just as it does on its own: `cd` changes the caller’s directory, and `exit` or a failed `try:` stops the caller. A nonzero `return` can trigger the right-hand side of `||`. State changes in a pipeline or redirected call stay local.
+
+See [combining functions and commands](composition.md) for array expansion with `...$name`, concatenation with `++`, stopping on failure with `try:`, and reading output incrementally with `stream`.
 
 ## Wait for or cancel a job
 
@@ -173,6 +177,6 @@ As standalone statements, `await job` and `cancel job` return only the exit stat
 
 If Ctrl+C (SIGINT) terminates a foreground command in an interactive session, rush stops evaluating the current input and returns to the prompt. It skips the rest of the function, subsequent iterations, and the right-hand side of `&&` or `||`. An interrupted `let` leaves the previous value intact. An external command that simply exits with status `130` without receiving a signal counts as an ordinary nonzero exit.
 
-Normally, rush returns the exit status of the last statement it ran. A successful assignment, a function definition, or an empty block returns `0`. `exit` stops further execution even inside a function or loop.
+Normally, rush returns the exit status of the last statement it ran. A successful assignment, a function definition, or an empty block returns `0`. `exit` stops the current shell, even inside a function or loop.
 
 Related: [Design principles](design.md) · [Examples and regression tests](../../tests/language.rs)

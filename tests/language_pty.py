@@ -26,6 +26,8 @@ def repl(fd, command, until):
             until(b'... ')
     command('let bad = (printf bad).json()')
     assert 'recovered' in command('echo recovered')
+    assert 'try: 終了コード 1' in command('try: false')
+    assert 'still-running\r\n' in command('echo still-running')
 
 
 def submit(command, until, source):

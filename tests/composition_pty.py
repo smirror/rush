@@ -585,7 +585,8 @@ def failure(root):
         ('if await job {\nfalse\n} else {\ntrue\n}',0,0),
     ]:
         source='fn wrap job {\n'+body+'\n}\nfn outer job {\nwrap job\n}\nlet job = spawn diagnose 37\n'
-        for call in ['try: wrap job','try: outer job']:
+        for call in ['try: wrap job','try: outer job','try: true && wrap job',
+                     'try: false || outer job','try: wrap job && true']:
             r=run(root,source+call,['once'])
             assert r.returncode==code and not r.stdout and r.stderr.count(b'DIAG_37\0\xff')==expected,(body,call,r)
             assert r.stderr.count(b'try:')==int(code!=0),(body,call,r.stderr)
@@ -601,7 +602,7 @@ def failure(root):
         assert 'try:' in command('try: false\n./missing')
         assert 'next' in command('echo next')
     session(str(root),check)
-    print('PASS try: await raw diagnostic + exit 37, 14 wrapper cases, conversion errors and REPL recovery')
+    print('PASS try: await raw diagnostic + exit 37, standalone and gated wrappers, conversion errors and REPL recovery')
 
 
 def descriptor_count(pid):

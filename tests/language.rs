@@ -232,13 +232,15 @@ printf unreachable
 struct Recorder(Vec<String>);
 
 impl Host for Recorder {
-    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String> {
+    fn run(&mut self, line: &str, lang: &mut Language) -> Result<language::Outcome, String> {
+        let vars = &lang.vars;
         if line == "invoke_stage" {
             let call = vars.bind_stage("f", ["'two words|$x'"].into_iter())?;
             let wire = serde_json::to_vec(&call).unwrap();
             return serde_json::from_slice::<language::Call>(&wire)
                 .unwrap()
-                .invoke(self);
+                .invoke(self)
+                .map(|(code, _)| language::Outcome::status(code));
         }
         assert!(
             !vars.has_function(line.split_ascii_whitespace().next().unwrap()),
@@ -249,7 +251,7 @@ impl Host for Recorder {
             None => line.to_owned(),
         };
         self.0.push(value);
-        Ok(0)
+        Ok(language::Outcome::status(0))
     }
 
     fn capture(&mut self, line: &str, _: &Variables, background: bool) -> Result<usize, String> {
