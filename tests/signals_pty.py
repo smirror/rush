@@ -115,6 +115,46 @@ with open('continued', 'w') as f:
 '''
 
 
+# One stage stops while the other stays blocked on the pipe.
+WRITER = '''import os, signal, sys, termios, time
+signal.alarm(20)
+fd = os.open('/dev/tty', os.O_RDWR)
+settings = termios.tcgetattr(fd)
+while not os.path.exists('reader.pid'):
+    time.sleep(0.01)
+with open('writer.tmp', 'w') as f:
+    f.write(str(os.getpid()))
+os.rename('writer.tmp', 'writer.pid')
+if sys.argv[1] == 'tty':
+    termios.tcsetattr(fd, termios.TCSANOW, settings)
+else:
+    os.kill(os.getpid(), signal.SIGSTOP)
+open('resumed', 'w').close()
+'''
+
+READER = '''import os, signal, sys
+signal.alarm(20)
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+with open('reader.tmp', 'w') as f:
+    f.write(str(os.getpid()))
+os.rename('reader.tmp', 'reader.pid')
+sys.stdin.read()
+'''
+
+# A grandchild in its own session keeps the capture pipes beyond group signals.
+DETACH = '''import os, signal, time
+signal.alarm(20)
+if os.fork() == 0:
+    os.setsid()
+    signal.alarm(20)
+    with open('holder.tmp', 'w') as f:
+        f.write(str(os.getpid()))
+    os.rename('holder.tmp', 'holder')
+    time.sleep(20)
+os._exit(0)
+'''
+
+
 def environment(home):
     return dict(os.environ, HOME=home, TERM='xterm-256color', RUSH_NO_PREVIEW='1')
 
@@ -437,6 +477,71 @@ def default_ttou(root, fd, shell, send, command, until):
     send('exit 0')
 
 
+def is_stopped(pid):
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
+                           capture_output=True, text=True, timeout=5).stdout
+    return state.strip().startswith('T')
+
+
+def stopped_stage(root, fd, shell, send, command, until):
+    def pipeline(mode):
+        return f'env {PYTHON} writer.py {mode} | {PYTHON} reader.py'
+
+    def aborted(line):
+        out = command(line)
+        assert '停止したため' in out, out
+        assert os.tcgetpgrp(fd) == shell
+        assert not (root / 'resumed').exists(), 'stopped stage was continued'
+        for name in ('writer.pid', 'reader.pid'):
+            pid = int((root / name).read_text())
+            wait_until(lambda: not alive(pid))
+            (root / name).unlink()
+
+    command('let work = spawn ' + pipeline('tty'))
+    wait_until((root / 'writer.pid').exists)
+    writer = int((root / 'writer.pid').read_text())
+    wait_until(lambda: is_stopped(writer))
+    aborted('let first = await work')
+    aborted('let second = ' + pipeline('stop'))
+    send('exit 0')
+
+
+def detached_holders():
+    holders = []
+
+    def check(root, fd, shell, send, command, until):
+        def started():
+            wait_until((root / 'holder').exists)
+            holders.append(int((root / 'holder').read_text()))
+            (root / 'holder').unlink()
+
+        def interrupt():
+            wait_until(lambda: os.tcgetpgrp(fd) != shell)
+            os.write(fd, b'\x03')
+            until(b'%> ')
+            assert os.tcgetpgrp(fd) == shell
+            assert alive(holders[-1]), 'shell killed a detached holder'
+
+        send(f'let first = env {PYTHON} detach.py')
+        started()
+        interrupt()
+        command(f'let left = spawn env {PYTHON} detach.py')
+        started()
+        command(f'let task = spawn env {PYTHON} detach.py')
+        started()
+        send('let second = await task')
+        interrupt()
+        # Shutdown cancels the unawaited capture despite its holder.
+        send('exit')
+
+    try:
+        session({'detach.py': DETACH}, check, expected=130)
+    finally:
+        for holder in holders:
+            if alive(holder):
+                os.kill(holder, signal.SIGKILL)
+
+
 def tty_quit():
     session({'sleeper.py': SLEEPER}, wait_survives, expected=131)
 
@@ -476,3 +581,6 @@ if __name__ == '__main__':
     print('PASS: interactive wait survives SIGQUIT and SIGINT; dispositions are preserved')
     session({'probe.py': PROBE, 'tty.py': TTY, 'worker.py': WORKER}, default_ttou)
     print('PASS: children get default SIGTTOU and keep job control')
+    session({'writer.py': WRITER, 'reader.py': READER}, stopped_stage)
+    detached_holders()
+    print('PASS: stopped stages and detached holders do not strand captures')

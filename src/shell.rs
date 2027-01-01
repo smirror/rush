@@ -770,11 +770,13 @@ impl Shell {
         if !cancel && !retain_tty && !matches!(capture.job.state(), State::Done(_)) {
             tty.give(capture.job.pgid);
         }
-        let output = capture.finish(cancel, || retain_tty && self.interrupted())?;
-        if output.interrupted && !cancel {
+        let terminal_interrupt = capture.job.interrupt_probe();
+        let output = capture.finish(cancel, || retain_tty && self.interrupted());
+        // An abandoned capture has no output that could report the interrupt.
+        if !cancel && (terminal_interrupt() || output.as_ref().is_ok_and(|o| o.interrupted)) {
             INTERRUPTED.store(true, Ordering::Relaxed);
         }
-        Ok(output)
+        output
     }
 }
 

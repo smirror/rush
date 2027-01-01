@@ -37,6 +37,8 @@ struct Progress {
     feeding: bool,
     cancel_input: bool,
     stopped: HashSet<Pid>,
+    capture: bool,
+    guard_interrupted: bool,
     status: i32,
     interrupted: bool,
     finished: Option<Instant>,
@@ -49,9 +51,11 @@ impl Progress {
         if self.stopped.is_empty() || self.cancel_input {
             return State::Running;
         }
-        // A stream producer or body cannot be resumed with fg. Even one
-        // stopped stage can block every other stage on a pipe indefinitely.
+        // A stream producer or body cannot be resumed with fg, nor can a
+        // capture. Even one stopped stage can block every other stage on a
+        // pipe indefinitely.
         if matches!(mode, Mode::Stream | Mode::Inline)
+            || (self.capture && self.stopped.iter().any(|p| Some(*p) != self.guard))
             || self
                 .active
                 .iter()
@@ -171,6 +175,13 @@ impl Job {
         self.progress.0.lock().unwrap().interrupted
     }
 
+    // True once the guard reports SIGINT to the private group. A stage that
+    // merely exits with 130 or dies of SIGINT does not set it.
+    pub fn interrupt_probe(&self) -> impl Fn() -> bool + use<> {
+        let progress = self.progress.clone();
+        move || progress.0.lock().unwrap().guard_interrupted
+    }
+
     pub fn wait(&self) -> State {
         let (lock, ready) = &*self.progress;
         let state = lock.lock().unwrap();
@@ -246,6 +257,7 @@ fn reap(
                 // still a live group leader: escalate before releasing the ID,
                 // including when no stage is left but a pipe is still open.
                 s.interrupted = true;
+                s.guard_interrupted = true;
                 s.cancel_input = true;
                 s.stopped.clear();
                 let _ = killpg(pgid, Signal::SIGKILL);
@@ -742,6 +754,8 @@ pub fn launch(
             feeding: feed.is_some(),
             cancel_input: false,
             stopped: HashSet::new(),
+            capture: capture.is_some(),
+            guard_interrupted: false,
             status: 0,
             interrupted: false,
             finished: None,
@@ -822,6 +836,7 @@ fn collect(
         const LIMIT: usize = 8 * 1024 * 1024;
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
+        let mut drain = 64;
         loop {
             let mut fds = [
                 PollFd::new(reader.as_fd(), PollFlags::POLLIN),
@@ -834,7 +849,12 @@ fn collect(
                 return Err(e.into());
             }
             if fds[1].revents().is_some_and(|events| !events.is_empty()) {
-                break;
+                // Keep what is already buffered, but never wait for a holder.
+                // The bound also stops one that keeps writing.
+                if drain == 0 || fds[0].revents().is_none_or(|events| events.is_empty()) {
+                    break;
+                }
+                drain -= 1;
             }
             match reader.read(&mut buf) {
                 Ok(0) => break,
@@ -912,12 +932,24 @@ impl Capture {
         let status = self.job.finish_managed(cancel, &interrupted);
         // Wait for EOF, but let an interrupt abandon pipes held by descendants.
         // Never signal those processes: they may share the caller's group.
+        // Cancelled and aborted jobs do not wait for such holders at all.
+        let abandon = cancel || status.is_err();
+        // After a terminal interrupt kills the private group, allow a moment
+        // for EOF before abandoning a holder that left the group.
+        let terminal_interrupt = self.job.interrupt_probe();
+        let mut grace = 10u8;
         let tick = Duration::from_millis(20);
         let mut cut = false;
-        while !cut && self.done.recv_timeout(tick) == Err(mpsc::RecvTimeoutError::Timeout) {
-            cut = interrupted();
+        while !abandon
+            && !cut
+            && self.done.recv_timeout(tick) == Err(mpsc::RecvTimeoutError::Timeout)
+        {
+            grace -= u8::from(terminal_interrupt());
+            cut = grace == 0 || interrupted();
         }
-        if cut && let Some(stop) = self.stop.upgrade() {
+        if (abandon || cut)
+            && let Some(stop) = self.stop.upgrade()
+        {
             // This can fail only if both readers have just ended.
             let _ = (&*stop).write_all(b".");
         }
