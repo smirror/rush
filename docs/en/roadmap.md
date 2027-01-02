@@ -15,7 +15,7 @@ rush aims to let you safely automate work without rewriting the commands you tri
 | Operation | Current behavior |
 |---|---|
 | `cd` and `jump` | `cd` accepts zero or one argument after expansion. `try: cd a b` leaves the directory unchanged and stops subsequent writes. `cd 'two words'` passes one argument. After a successful change, both commands [update `PWD` and `OLDPWD` using physical paths](daily.md#change-directories). |
-| Startup options | `rush --help` and `rush --version` do not execute files with those names. An explicit path such as `rush ./--help` runs the file. `rush task.rush --help` passes `--help` to the script. |
+| Startup options | With the option as the first argument, `rush --help` shows usage information and `rush --version` shows the version. Neither runs a file with the same name. An explicit path such as `rush ./--help` runs the file. `rush task.rush --help` passes `--help` to the script. |
 | [Arguments and redirection](language.md) | `$env.NAME` reads the session value in assignments, comparisons, functions and external commands. JSON `null` does not implicitly become an argument, either alone or in an expanded array. `1>` redirects standard output. Unsupported forms such as `3>` and `&>` fail before any file is changed. `exit` accepts status codes from 0 to 255. |
 | [Jobs and interrupts](interactive.md) | Ctrl+C or Ctrl+\ interrupts an interactive `wait` without losing the job. `&` does not detach a job. Even `nohup` does not guarantee that a job will outlive the shell. |
 
