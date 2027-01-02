@@ -55,6 +55,9 @@ def trial(root, mode):
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
             env = dict(HOME=str(root), TMPDIR=str(root), TMP=str(root), TEMP=str(root),
                        TERM='xterm-256color', LANG='en_US.UTF-8', PATH='/usr/bin:/bin')
+            # A test runner started with nohup ignores SIGHUP across exec.
+            # Model a regular terminal owner, not an already detached parent.
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)
             os.execve(RUSH, ['rush'], env)
         finally:
             os._exit(127)
@@ -146,7 +149,9 @@ def trial(root, mode):
             assert (root / 'plain.hup').exists(), mode
         ignored = groups['ignored'][0]
         survived = not exited(ignored)
-        assert not survived or graceful, mode
+        # Only the explicitly HUP-ignoring worker in this controlled fixture
+        # should survive a regular interactive owner's normal exit.
+        assert survived == graceful, mode
         (root / 'release').touch()
         wait_until(lambda: exited(ignored))
         assert not list(root.glob('*.expired')), mode
