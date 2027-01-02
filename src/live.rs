@@ -314,6 +314,8 @@ struct Stage {
     // An unquoted expansion may supply options, operands or both. Never
     // infer actions or transfer types from the unexpanded token spelling.
     dynamic: Option<usize>,
+    // The third word expands to HOME, which direct-path operations reject.
+    home_path: bool,
     redirects: String,
     overwrite: bool,
 }
@@ -467,6 +469,7 @@ impl Live {
                     || stage.quoted[0]
                     || stage.quoted[1]
                     || stage.dynamic.is_some()
+                    || stage.home_path
                     || !matches!(&stage.words[1..],[verb,_] if matches!(verb.as_str(),"save"|"restore")))
             {
                 Some("session save/restore は直接指定が必要")
@@ -693,6 +696,9 @@ impl Live {
                         return Err(Issue::Syntax(at, "コマンド名が空です"));
                     }
                     let raw = &rest[..rest.len() - tail.len()];
+                    if edit.stage.words.len() == 2 {
+                        edit.stage.home_path = crate::parser::home_prefix(raw);
+                    }
                     if let Some(quoted) = edit.stage.quoted.get_mut(edit.stage.words.len()) {
                         *quoted = raw != value;
                     }

@@ -49,6 +49,11 @@ pub struct Pipeline<T = String> {
     pub background: bool,
 }
 
+// Test source syntax: only an unquoted `~` or `~/` prefix expands to HOME.
+pub(crate) fn home_prefix(source: &str) -> bool {
+    source == "~" || source.starts_with("~/")
+}
+
 impl Word {
     fn resolve(
         self,
@@ -87,7 +92,7 @@ impl Pipeline<Word> {
         // Inspect the source prefix, never expanded data. Quoting the tail of
         // ~/... is allowed, while quoting or escaping the tilde protects it.
         let home_dir = |w: &Word| -> Result<Option<String>, String> {
-            if !files || !(w.source == "~" || w.source.starts_with("~/")) {
+            if !files || !home_prefix(&w.source) {
                 return Ok(None);
             }
             let dir = home()
@@ -124,7 +129,7 @@ impl Pipeline<Word> {
                 && matches!(&cmd.args[..], [_, flag] if !flag.literal && flag.value=="--clipboard");
             let session_request = !cmd.program.literal
                 && cmd.program.value == "session"
-                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']) && !path.value.starts_with("...$"))));
+                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && !home_prefix(&path.source) && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']) && !path.value.starts_with("...$"))));
             let program = resolve(cmd.program)?;
             if program.is_empty() {
                 return Err("コマンド名が空です".into());

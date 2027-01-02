@@ -70,7 +70,7 @@ rush looks up names only when you press Tab. It never runs commands to test them
 
 An unquoted `~` or leading `~/` in a command word expands to the current `$env.HOME`. For example, `mv sample ~` moves `sample` into your home directory. Spaces in the home path stay in the same argument. You can quote the rest of a path, as in `cat ~/'my notes'`. This also works in redirections and patterns such as `~/*.txt`. HOME must be an absolute or relative path to an existing directory. rush makes a relative path absolute using the current directory at the time the command runs, so its target can change after `cd`. The rest of the path, such as `new` in `~/new`, does not need to exist. If HOME is unset, empty, nonexistent, or not a directory, rush reports an error without starting the command. It does not check HOME for commands skipped by `&&` or `||`.
 
-Use `'~'` or `\~` for a literal tilde. The forms `~user`, values passed through variables or `argv`, and settings read from `~/.rushrc` stay literal.
+Use `'~'` or `\~` for a literal tilde. The forms `~user`, values passed through variables or `argv`, and settings read from `~/.rushrc` stay literal. As an exception, `session save` and `session restore` require a directly typed PATH, so they reject `~` and `~/` expansion.
 
 ## Match filenames with wildcards
 

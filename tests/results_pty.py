@@ -91,6 +91,36 @@ def snapshots(home):
     print('PASS: explicit private session snapshot, restart, permissions, no overwrite, collision and binary reuse')
 
 
+def tilde_snapshots(home):
+    root = Path(home)
+    house = root / 'house'
+    house.mkdir()
+    (root / '~').mkdir()
+    def check(fd, command, until):
+        command('export HOME=house')
+        command('pin blob echo keep')
+        for path in ('~', '~/snapshot', "~/'quoted tail'"):
+            assert 'usage: session' in command('session save ' + path)
+        assert not (house / 'snapshot').exists()
+        assert not (house / 'quoted tail').exists()
+        command('session save house/snapshot')
+        command("session save 'house/quoted tail'")
+        command('unpin blob')
+        for path in ('~/snapshot', "~/'quoted tail'"):
+            assert 'usage: session' in command('session restore ' + path)
+            assert 'blob' not in command('pins')
+        command('session restore house/snapshot')
+        for path, name in (("'~/quoted'", 'quoted'), (r'\~/escaped', 'escaped')):
+            command('session save ' + path)
+            assert (root / '~' / name).is_file()
+            assert not (house / name).exists()
+            command('unpin blob')
+            command('session restore ' + path)
+            assert 'blob' in command('pins')
+    session(home, check)
+    print('PASS: session snapshots reject tilde expansion and keep literal tilde paths')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-results-') as home:
         timeline(home)
@@ -98,3 +128,5 @@ if __name__ == '__main__':
         tables(home)
     with tempfile.TemporaryDirectory(prefix='rush-snapshot-') as home:
         snapshots(home)
+    with tempfile.TemporaryDirectory(prefix='rush-tilde-') as home:
+        tilde_snapshots(home)
