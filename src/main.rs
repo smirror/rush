@@ -17,6 +17,22 @@ use helper::DynError;
 fn main() -> Result<std::process::ExitCode, DynError> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--help")) {
+        helper::outln!(
+            "使い方 / Usage:\n  rush                    対話シェル / Interactive shell
+  rush FILE [ARG ...]     スクリプトを実行 / Run a script
+  rush --check FILE       構文のみ確認 / Check syntax without running
+  rush --help             このヘルプ / Show help
+  rush --version          バージョン / Show version
+
+同名のファイルを実行 / Run a file with the same name: rush ./--help, rush ./--version"
+        )?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        helper::outln!("rush {}", env!("CARGO_PKG_VERSION"))?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new(runtime::STREAM_GUARD)) {
         runtime::guard_pipes()?;
         return Ok(std::process::ExitCode::SUCCESS);

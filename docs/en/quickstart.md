@@ -45,6 +45,8 @@ cargo run -- example.rush
 
 The first command checks syntax without running the script. The second runs it.
 
+`rush --help` shows usage and `rush --version` prints the version. As the first argument, either option skips `~/.rushrc` and runs no script, even with extra arguments. To run a file with either name, use `rush ./--help` or `rush ./--version`. After a script name, both options pass through unchanged in `argv`.
+
 ## At the prompt
 
 | Task | How to do it |
