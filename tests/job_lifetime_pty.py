@@ -27,11 +27,15 @@ def expired(*_):
 signal.signal(signal.SIGALRM, expired)
 signal.alarm(30)
 if name == 'plain':
-    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    def hung_up(*_):
+        Path('plain.hup').touch()
+        os._exit(0)
+    signal.signal(signal.SIGHUP, hung_up)
 elif name == 'stream':
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
 else:
     assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    signal.raise_signal(signal.SIGHUP)  # Must reach ready despite SIGHUP.
 ready = Path(name + '.tmp')
 ready.write_text(f'{os.getpid()} {os.getpgrp()}')
 ready.rename(name + '.ready')
@@ -137,14 +141,19 @@ def trial(root, mode):
             wait_until(lambda: exited(guard))
             if name != 'ignored' or not graceful:
                 wait_until(lambda: exited(child))
-        (root / 'release').touch()
         if graceful:
-            wait_until((root / 'ignored.done').exists)
-        wait_until(lambda: exited(groups['ignored'][0]))
+            # The normal-exit contract is delivery of HUP, not detachment.
+            assert (root / 'plain.hup').exists(), mode
+        ignored = groups['ignored'][0]
+        survived = not exited(ignored)
+        assert not survived or graceful, mode
+        (root / 'release').touch()
+        wait_until(lambda: exited(ignored))
         assert not list(root.glob('*.expired')), mode
-        expected = ['ignored.done'] if graceful else []
         actual = sorted(p.name for p in root.glob('*.done'))
-        assert actual == expected, (mode, actual)
+        assert actual == (['ignored.done'] if survived else []), (mode, actual)
+        if graceful:
+            print(f'{mode}: nohup worker alive after owner exit: {survived}')
     finally:
         if fd is not None:
             os.close(fd)

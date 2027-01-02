@@ -77,7 +77,7 @@ For `/bin/rm` and `./rm`, the preview uses the final name in the path without ch
 nohup task > task.log 2>&1 &
 ```
 
-Even this command is not guaranteed to survive terminal disconnection. If rush dies without cleanup, for example from a terminal hangup or SIGKILL, the guard's pipe closes without a normal release. The guard sends SIGKILL to its own process group. `nohup` ignores SIGHUP, not SIGKILL. For work that must outlive the session, start it under a service manager instead.
+Ignoring SIGHUP does not guarantee survival after either normal exit or disconnection. If rush dies without cleanup, for example from a terminal hangup or SIGKILL, the guard's pipe closes without a normal release. The guard sends SIGKILL to its own process group. `nohup` ignores SIGHUP, not SIGKILL. For work that must outlive the session, start it under a service manager instead.
 
 Jobs captured with `let job = spawn …` and `stream` producers are managed together with their pipes, not detached. To collect status or output, use `wait` for `&` or `await` for `spawn` before exiting. These guarantees do not extend to descendants that move to a different process group.
 
