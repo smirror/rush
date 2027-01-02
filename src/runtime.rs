@@ -14,6 +14,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, PipeReader, PipeWriter, Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
+    path::Path,
     process::{Command as Process, Stdio},
     sync::{
         Arc, Condvar, Mutex, Weak,
@@ -522,6 +523,14 @@ impl Environment {
         }
         self.0.insert(name.to_owned(), value);
         Ok(())
+    }
+    pub fn update_directories(&mut self, current: Option<&Path>, old: Option<&Path>) {
+        // chdir already succeeded. OS paths cannot contain NUL; mask inherited
+        // values if getcwd failed or the path cannot be represented in rush.
+        for (name, path) in [("PWD", current), ("OLDPWD", old)] {
+            self.0
+                .insert(name.into(), path.and_then(Path::to_str).map(str::to_owned));
+        }
     }
     pub fn get(&self, name: &str) -> Option<String> {
         self.0
