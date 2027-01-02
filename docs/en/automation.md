@@ -106,7 +106,8 @@ Completion uses established top-level names and types without reading the saved 
 let r = false | cat
 flow
 for stage in r.stages {
-    printf 'status=%s signal=%s\n' $stage.status $stage.signal
+    let signal = ++ '' $stage.signal
+    printf 'status=%s signal=%s\n' $stage.status $signal
 }
 ```
 

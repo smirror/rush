@@ -199,12 +199,14 @@ flow
 let x = await job
 flow 5
 for s in x.stages {
-    printf 'stage=%s:%s\n' $s.status $s.signal
+    let signal = ++ '' $s.signal
+    printf 'stage=%s:%s\n' $s.status $signal
 }
 let y = sh -c 'kill -TERM $$' | cat
 flow
 for s in y.stages {
-    printf 'stage=%s:%s\n' $s.status $s.signal
+    let signal = ++ '' $s.signal
+    printf 'stage=%s:%s\n' $s.status $signal
 }
 yes | head -n 1 && echo ok || echo wrong
 flow

@@ -149,6 +149,16 @@ impl Value {
     }
 }
 
+fn scalar_argument(value: Json) -> Result<String, String> {
+    match value {
+        Json::Null => {
+            Err("JSON の null は引数にできません。文字列にするには ++ を使ってください".into())
+        }
+        Json::String(s) => Ok(s),
+        other => Ok(other.to_string()),
+    }
+}
+
 // A statement returns its status and, for a consumed job, the diagnostic
 // belonging to that exact status. A later statement supersedes both. Only
 // the try: boundary that actually stops evaluation prints the diagnostic.
@@ -228,10 +238,7 @@ impl Variables {
     }
     /// コマンドの引数一つに対応する。展開結果を再解析しない。
     pub fn expand(&self, name: &str) -> Result<String, String> {
-        Ok(match self.get(name)?.scalar()? {
-            Json::String(s) => s,
-            v => v.to_string(),
-        })
+        scalar_argument(self.get(name)?.scalar()?)
     }
 
     pub fn spread(&self, path: &str) -> Result<Vec<String>, String> {
@@ -245,9 +252,8 @@ impl Variables {
             .into_iter()
             .map(|v| match v {
                 Json::String(s) if s.contains('\0') => Err("引数に NUL は使えません".into()),
-                Json::String(s) => Ok(s),
                 Json::Object(_) | Json::Array(_) => Err("配列要素には単一の値が必要です".into()),
-                item => Ok(item.to_string()),
+                item => scalar_argument(item),
             })
             .collect()
     }
