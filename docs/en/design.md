@@ -121,7 +121,11 @@ In the [composition examples](composition.md), ordinary execution and capture fo
 
 The interactive shell creates a process group for each pipeline. It hands the terminal to a foreground job before the job starts reading only if it can confirm that rush itself is in the foreground both at startup and just before handoff.
 
-On macOS, a single command without environment overrides or redirections [starts suspended](../../src/runtime/darwin.rs) and resumes after handoff. Otherwise, the first child takes the terminal before `exec`. rush also checks ownership for `fg` and when waiting for captured results. During an interactive `wait`, the shell keeps the terminal and SIGINT interrupts only the wait.
+On macOS, a single command without environment overrides or redirections [starts suspended](../../src/runtime/darwin.rs) and resumes after handoff. Otherwise, the first child takes the terminal before `exec`. rush also checks ownership for `fg` and when waiting for asynchronously captured results. For foreground pipelines with `<<<` input or functions, and for synchronous captures (`let`, `pin`), rush waits for an internal process to finish starting, then hands the terminal to its group before any stage starts. The process does not own the terminal during that wait, so Ctrl+Z or Ctrl+C cannot stop it and leave startup hanging. rush reclaims the terminal after collecting a capture or if startup fails. `spawn` starts in the background and receives the terminal when its result is awaited. rush does not send SIGCONT then, so a stopped job is aborted instead of resumed.
+
+Captured pipelines in their own group, synchronous or asynchronous, cannot be resumed with `fg`. If even one stage is stopped while rush waits for the result, it kills and reaps the whole group, reclaims the terminal, and reports an error. After a terminal Ctrl+C interrupts a capture, rush waits only briefly for EOF, even if a process that left the group with `setsid` still holds a pipe. Cancellation and shell exit read a bounded amount of already buffered output without waiting for EOF. rush never signals processes outside the group.
+
+During an interactive `wait`, the shell keeps the terminal. Ctrl+C interrupts the current evaluation (exit code 130), while Ctrl+\ interrupts only the wait (131). Jobs remain in both cases, and the shell does not exit. Only a Ctrl+\ received after the wait begins counts. The wait accepts it even if the shell inherited an ignored SIGQUIT, while external commands still inherit that setting. The shell ignores SIGTTOU to reclaim its terminal, but children restore the default action before executing an external command, without disrupting the terminal handoff.
 
 rush distinguishes SIGINT reported by `waitpid` from the last pipeline stage’s exit code. A foreground interrupt propagates through the current evaluation, unwinding functions and loops. The interrupt state clears at the next prompt.
 
@@ -129,6 +133,6 @@ rush distinguishes SIGINT reported by `waitpid` from the last pipeline stage’s
 
 In a script, synchronous pipelines, `let` captures, and `pin` stay in the caller’s process group. The outer shell stops and resumes the whole group. A stop notification does not count as completion: the script waits for the children to exit.
 
-On SIGINT, the script reaps its children and exits with code 130 without running subsequent statements. Even if startup fails partway through, rush does not signal the entire shared group.
+On SIGINT, the script reaps its children and exits with code 130 without running subsequent statements. It stops writing unread `<<<` input, so a grandchild that keeps standard input open after the direct child exits cannot keep the script waiting. If a grandchild still holds a standard output or standard error capture pipe after the direct child exits, the script stops reading. Partial output does not become a result, and the script sends that grandchild no additional signal. Even if startup fails partway through, rush does not signal the entire shared group.
 
 Explicit `&` and `spawn` operations use separate groups even in scripts. They do not stop with synchronous work.
