@@ -65,6 +65,11 @@ def exercise(root):
     env = dict(PATH=f'{tools}:/usr/bin:/bin', NO_COLOR='1', USER=user, LOGNAME=user, HOSTNAME=host,
                SSH_CONNECTION='192.0.2.1 1234 192.0.2.2 22', LANG='C.UTF-8')
 
+    prod_lines = ('pin pods kubectl --context prod-west get pods',
+                  'let pods = kubectl --context prod-west get pods',
+                  'let x = spawn kubectl --context prod-west get pods',
+                  'kubectl --context prod-west exec -it pod -- sh')
+
     def check(fd, command, until):
         def read(token):
             out = until(token).decode()
@@ -108,7 +113,19 @@ def exercise(root):
         enter("kubealias 'prod-west' 'west'")
         enter('kubeshow always', 'k8s ' + DEV)
         enter('kubeshow auto')
+        for line in prod_lines:
+            edit(line, PROD)
+            cancel()
+            edit(line.replace('prod-west', 'dev'), DEV)
+            cancel()
+            edit('echo ' + line, None)
+            cancel()
         for line, target in [('echo kubectl', None), ('helm list', DEV), ('k9s', DEV),
+                             ('helm --kube-context prod-west list -A', 'PROD west (all namespaces)'),
+                             ('k9s --context prod-west -A', 'PROD west (all namespaces)'),
+                             ('kubectl --context prod-west exec -it pod -- kubectl --context dev get pods', PROD),
+                             ('pin pods kubectl --context prod-west --context dev get pods', UNKNOWN),
+                             ('let pods = kubectl --context prod-west --server https://example.invalid get pods', UNKNOWN),
                              ('kubectl --context prod-west get pods', PROD),
                              ('kubectl --context prod-west get pods -ojson', PROD),
                              ('kubectl --context prod-west get pods -A', 'PROD west (all namespaces)'),
@@ -128,8 +145,9 @@ def exercise(root):
             cancel()
 
         enter("alias k='kubectl --context prod-west'")
-        edit('k get pods', PROD)
-        cancel()
+        for line in ('k get pods', 'pin pods k get pods', 'let pods = k get pods'):
+            edit(line, PROD)
+            cancel()
         enter("alias kubectl='kubectl --context prod-west'")
         edit('kubectl get pods', PROD)
         cancel()
@@ -206,10 +224,12 @@ def exercise(root):
         for line in ('prompt starship', "kubeprod 'prod-*'"):
             command(line, False)
             assert b'PROD ' not in until(mark)
-        for context, flags, namespace in [('prod-west', '-ojson', 'payments'),
-                                          ('prod-west', '-A', 'all namespaces'),
-                                          (name, '-ojson', 'billing')]:
-            line = f'kubectl --context {context} get pods {flags}'
+        cases = [(line, 'prod-west', 'payments') for line in prod_lines]
+        cases.extend([('helm --kube-context prod-west list -A', 'prod-west', 'all namespaces'),
+                      ('kubectl --context prod-west get pods -ojson', 'prod-west', 'payments'),
+                      ('kubectl --context prod-west get pods -A', 'prod-west', 'all namespaces'),
+                      (f'kubectl --context {name} get pods -ojson', name, 'billing')])
+        for line, context, namespace in cases:
             os.write(fd, b'\x1b[200~' + line.encode() + b'\x1b[201~')
             until('[未実行] '.encode())
             hint = until(b'\r').decode()
