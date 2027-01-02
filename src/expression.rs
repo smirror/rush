@@ -1,6 +1,6 @@
 //! Typed expressions have no command fallback once a comparison is found.
 //! Keep chains flat: long input must not recurse during parsing, IPC or drop.
-use super::{Json, Variables, identifier, word};
+use super::{Host, Json, Variables, identifier, word};
 use serde::{Deserialize, Serialize};
 
 const SYNTAX: &str = "比較・計算には値と演算子が必要です。演算子の前後に空白を入れ、if での出力転送には o> を使ってください";
@@ -1628,11 +1628,11 @@ pub(super) fn calculation(head: &str, args: &str) -> bool {
 }
 
 fn operand(text: &str, integer: bool) -> Result<String, String> {
-    if text.starts_with(['\'', '"']) {
+    if let Some(q @ ('\'' | '"')) = text.chars().next() {
         if integer {
             return Err(INTEGER.into());
         }
-        Variables::default().atom(text)?;
+        super::quoted(text, q)?;
     } else if text.parse::<i64>().is_err() {
         let mut path = text.strip_prefix('$').unwrap_or(text).split('.');
         if identifier(path.next().unwrap_or_default()).is_err()
@@ -1679,15 +1679,15 @@ impl Expression {
         Ok(())
     }
 
-    pub(super) fn evaluate(&self, vars: &Variables) -> Result<Json, String> {
+    pub(super) fn evaluate(&self, vars: &Variables, host: &impl Host) -> Result<Json, String> {
         let number = |arg: &str| {
-            vars.atom(arg)?
+            vars.atom(arg, host)?
                 .scalar()?
                 .as_i64()
                 .ok_or_else(|| INTEGER.to_string())
         };
         if self.rest.is_empty() {
-            return vars.atom(&self.first)?.scalar();
+            return vars.atom(&self.first, host)?.scalar();
         }
         // Finish each product before adding/subtracting it. Keep subtraction
         // separate so that MIN - MIN does not have to negate MIN first.
@@ -1792,9 +1792,9 @@ impl Comparison {
         Ok(())
     }
 
-    pub(super) fn evaluate(&self, vars: &Variables) -> Result<bool, String> {
-        let a = self.left.evaluate(vars)?;
-        let b = self.right.evaluate(vars)?;
+    pub(super) fn evaluate(&self, vars: &Variables, host: &impl Host) -> Result<bool, String> {
+        let a = self.left.evaluate(vars, host)?;
+        let b = self.right.evaluate(vars, host)?;
         match self.op.as_str() {
             "==" => Ok(a == b),
             "!=" => Ok(a != b),

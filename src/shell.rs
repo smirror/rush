@@ -684,7 +684,8 @@ impl Shell {
         for cmd in &mut plan.commands {
             let name = &cmd.program.source;
             if vars.has_function(name) {
-                let call = vars.bind_stage(name, cmd.args.iter().map(|arg| arg.source.as_str()))?;
+                let call =
+                    vars.bind_stage(name, cmd.args.iter().map(|arg| arg.source.as_str()), self)?;
                 let payload = serde_json::to_vec(&(
                     call,
                     &self.settings,
@@ -702,11 +703,7 @@ impl Shell {
             true,
             |word| {
                 if let Some(name) = word.strip_prefix("$env.") {
-                    return self
-                        .settings
-                        .env
-                        .get(name)
-                        .ok_or_else(|| format!("未定義の環境変数: {name:?}"));
+                    return self.env_value(name);
                 }
                 if let Some(name) = word.strip_prefix('$') {
                     return vars.expand(name);
@@ -783,6 +780,13 @@ impl Shell {
 mod stream;
 
 impl Host for Shell {
+    fn env_value(&self, name: &str) -> Result<String, String> {
+        self.settings
+            .env
+            .get(name)
+            .ok_or_else(|| format!("未定義の環境変数: {name:?}"))
+    }
+
     fn visit_programs(
         &self,
         line: &str,

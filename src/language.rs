@@ -26,6 +26,9 @@ pub trait Records {
 }
 
 pub trait Host {
+    fn env_value(&self, name: &str) -> Result<String, String> {
+        Err(format!("未定義の環境変数: {name:?}"))
+    }
     // Inspect literal stage names without resolving arguments or opening files.
     fn visit_programs(
         &self,
@@ -192,6 +195,7 @@ impl Variables {
         &self,
         f: &Function,
         mut args: impl Iterator<Item = &'a str>,
+        host: &impl Host,
     ) -> Result<Scope, String> {
         if self.locals.len() >= LIMIT {
             return Err("呼び出しが深すぎます".into());
@@ -199,7 +203,7 @@ impl Variables {
         let mut scope = Scope::new();
         for param in &f.params {
             let arg = args.next().ok_or("関数の引数が足りません")?;
-            scope.insert(param.clone(), self.atom(arg)?);
+            scope.insert(param.clone(), self.atom(arg, host)?);
         }
         if args.next().is_some() {
             return Err("関数の引数が多すぎます".into());
@@ -211,9 +215,10 @@ impl Variables {
         &self,
         name: &str,
         args: impl Iterator<Item = &'a str>,
+        host: &impl Host,
     ) -> Result<Call, String> {
         let f = self.functions.get(name).ok_or("未定義の関数")?;
-        let scope = self.bind(f, args)?;
+        let scope = self.bind(f, args, host)?;
         let mut vars = self.clone();
         vars.locals.push(scope);
         Ok(Call {
@@ -268,19 +273,24 @@ impl Variables {
     }
 
     // 比較と関数の引数ではコマンドを暗黙に起動しない。
-    fn atom(&self, s: &str) -> Result<Value, String> {
+    fn atom(&self, s: &str, host: &impl Host) -> Result<Value, String> {
         if let Some(q @ ('\'' | '"')) = s.chars().next() {
-            let text = s[1..]
-                .strip_suffix(q)
-                .filter(|t| !t.contains(q))
-                .ok_or("引用符で囲んだ文字列が必要です")?;
-            Ok(Value::Data(text.into()))
+            Ok(Value::Data(quoted(s, q)?.into()))
+        } else if let Some(name) = s.strip_prefix("$env.") {
+            Ok(Value::Data(host.env_value(name)?.into()))
         } else if let Ok(n) = s.parse::<i64>() {
             Ok(Value::Data(n.into()))
         } else {
             self.get(s.strip_prefix('$').unwrap_or(s))
         }
     }
+}
+
+fn quoted(s: &str, q: char) -> Result<&str, String> {
+    s[1..]
+        .strip_suffix(q)
+        .filter(|t| !t.contains(q))
+        .ok_or_else(|| "引用符で囲んだ文字列が必要です".into())
 }
 
 // Match word::delimiter: Unicode whitespace is data, not shell syntax.
@@ -1084,8 +1094,8 @@ pub fn check(
     known: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
     fn atom(s: &str) -> Result<(), String> {
-        if s.starts_with(['\'', '"']) {
-            Variables::default().atom(s)?;
+        if let Some(q @ ('\'' | '"')) = s.chars().next() {
+            quoted(s, q)?;
         } else if s.is_empty() || s.contains(char::is_whitespace) || s == "$" {
             return Err("値が必要です".into());
         }
@@ -1411,7 +1421,7 @@ impl Language {
         match stmt {
             Statement::Let(name, _) | Statement::Calculate(name, _) => {
                 let value = match stmt {
-                    Statement::Calculate(_, expr) => Value::Data(expr.evaluate(&self.vars)?),
+                    Statement::Calculate(_, expr) => Value::Data(expr.evaluate(&self.vars, host)?),
                     Statement::Let(_, expr) => self.expression(expr, host)?,
                     _ => unreachable!(),
                 };
@@ -1436,7 +1446,7 @@ impl Language {
             }
             Statement::If(test, yes, no) => {
                 let cond = match test {
-                    Condition::Compare(expr) => expr.evaluate(&self.vars)?,
+                    Condition::Compare(expr) => expr.evaluate(&self.vars, host)?,
                     Condition::Command(test) => {
                         // A later REPL input can introduce additional bindings.
                         let line = condition_command(
@@ -1493,7 +1503,7 @@ impl Language {
                 let value = if expr.starts_with('(') {
                     self.expression(expr, host)?
                 } else {
-                    self.vars.atom(expr)?
+                    self.vars.atom(expr, host)?
                 };
                 let Value::Data(Json::Array(values)) = value else {
                     return Err(
@@ -1542,7 +1552,7 @@ impl Language {
             .get(name)
             .cloned()
             .ok_or("未定義の関数")?;
-        let scope = self.vars.bind(&f, args)?;
+        let scope = self.vars.bind(&f, args, host)?;
         let result = self.scoped(&f.body, scope, host);
         self.returning = false;
         result
@@ -1566,7 +1576,7 @@ impl Language {
         if composed(args) || !host.single_pipeline(body, &self.vars) {
             return launch(host, line, &self.vars);
         }
-        let scope = self.vars.bind(&f, arguments(args))?;
+        let scope = self.vars.bind(&f, arguments(args), host)?;
         self.vars.locals.push(scope);
         let result = self.with_pipeline(host, body, launch);
         self.vars.locals.pop();
@@ -1574,7 +1584,7 @@ impl Language {
     }
 
     fn wait(&self, args: &str, cancel: bool, host: &mut impl Host) -> Result<Output, String> {
-        let Value::Job(id) = self.vars.atom(args)? else {
+        let Value::Job(id) = self.vars.atom(args, host)? else {
             return Err("spawn の結果が必要です".into());
         };
         host.wait(id, cancel)
@@ -1592,7 +1602,7 @@ impl Language {
             "++" => {
                 let mut result = String::new();
                 parts(args, |piece| {
-                    match self.vars.atom(piece)?.scalar()? {
+                    match self.vars.atom(piece, host)?.scalar()? {
                         Json::String(s) => result.push_str(&s),
                         other => result.push_str(&other.to_string()),
                     }
@@ -1613,7 +1623,7 @@ impl Language {
             _ => (),
         }
         if is_atom(expr, head, args) {
-            return self.vars.atom(expr);
+            return self.vars.atom(expr, host);
         }
         let (line, suffix) = capture_parts(expr, &|name| self.vars.has_function(name))?;
         let id =

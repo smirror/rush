@@ -109,7 +109,9 @@ In arguments to external commands, rush expands an unquoted, unescaped `$name` o
 
 Even an empty string counts as one argument. Spaces, newlines, `|`, and `>` inside a value are not parsed again as command syntax. Arrays, objects, command results, byte sequences, and jobs cannot be passed directly as external command arguments. rush handles quoting and pipes itself, without automatically passing commands to another shell.
 
-`$env.NAME` reads an environment variable passed to child processes. After you submit the line, `*` and `?` typed directly in arguments expand to matching filenames. Quoted or escaped words and values obtained by variable expansion are exempt. See [everyday settings and commands](daily.md) for details.
+Unquoted `$env.NAME` reads the current session environment (including `export` and `unset`) in assignments, comparisons, and arguments to functions and external commands. It takes precedence over a variable named `env`; `$env` alone still reads that variable. An unset name is an error. An empty value is valid, and even a value containing spaces or `*` stays one literal string. `'$env.NAME'` is literal.
+
+After you submit the line, `*` and `?` typed directly in arguments expand to matching filenames. Quoted or escaped words and values obtained by variable expansion are exempt. See [everyday settings and commands](daily.md) for details.
 
 Function arguments follow the same quoting rules as string values in `let`. This holds for direct calls, captured calls, `spawn`, `stream`, and individual pipeline stages. For example, `show "end\"` passes four bytes ending in a backslash. External command arguments and redirection targets follow different escape rules. There, you can write the same four bytes as `'end\'`.
 
