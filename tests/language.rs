@@ -235,7 +235,7 @@ impl Host for Recorder {
     fn run(&mut self, line: &str, lang: &mut Language) -> Result<language::Outcome, String> {
         let vars = &lang.vars;
         if line == "invoke_stage" {
-            let call = vars.bind_stage("f", ["'two words|$x'"].into_iter())?;
+            let call = vars.bind_stage("f", ["'two words|$x'"].into_iter(), self)?;
             let wire = serde_json::to_vec(&call).unwrap();
             return serde_json::from_slice::<language::Call>(&wire)
                 .unwrap()
