@@ -699,7 +699,8 @@ impl Shell {
             }
         }
         let mut inputs = Vec::new();
-        let mut resolved = plan.resolve_with(
+        let mut resolved = plan.resolve_parts(
+            Some(&|| self.settings.env.get("HOME")),
             true,
             |word| {
                 if let Some(name) = word.strip_prefix("$env.") {

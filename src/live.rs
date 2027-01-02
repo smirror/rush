@@ -314,6 +314,8 @@ struct Stage {
     // An unquoted expansion may supply options, operands or both. Never
     // infer actions or transfer types from the unexpanded token spelling.
     dynamic: Option<usize>,
+    // Typed positions of `~` operands, whose expanded values are not yet known.
+    home: Vec<usize>,
     redirects: String,
     overwrite: bool,
 }
@@ -421,6 +423,7 @@ impl Live {
         if name.contains('/') && self.functions.contains(edit.stage.executable()) {
             edit.summary.push_str(&format!("外部パス {name:?}: "));
         }
+        let typed_len = edit.stage.words.len();
         let alias = edit.stage.expand(&decision);
         // Only the first stage can wrap a pipeline in `pin`. Mirror Shell's
         // single additional expansion for the inner executable, not its args.
@@ -432,7 +435,20 @@ impl Live {
             edit.pinned = true;
             dispatch::pin_usage(&edit.stage.words[1..], edit.stage.background)
                 .map_err(|e| format!("pin: 実行不可（{e}）"))?;
-            if edit.stage.dynamic.is_some_and(|i| i < 3) {
+            // Alias expansion only adds words before the typed operands.
+            let home = |slot: usize| {
+                edit.stage
+                    .home
+                    .iter()
+                    .any(|&i| i + edit.stage.words.len() == slot + typed_len)
+            };
+            if home(2) {
+                return Err(format!(
+                    "pin: 実行不可（{}）",
+                    crate::word::VALUE_AS_COMMAND
+                ));
+            }
+            if home(1) || edit.stage.dynamic.is_some_and(|i| i < 3) {
                 edit.summary.push_str("pin: 展開前のため実行先・作用不明");
                 return Ok(Stream::Unknown);
             }
@@ -467,6 +483,7 @@ impl Live {
                     || stage.quoted[0]
                     || stage.quoted[1]
                     || stage.dynamic.is_some()
+                    || !stage.home.is_empty()
                     || !matches!(&stage.words[1..],[verb,_] if matches!(verb.as_str(),"save"|"restore")))
             {
                 Some("session save/restore は直接指定が必要")
@@ -486,7 +503,7 @@ impl Live {
                 edit.indirect_input = true;
                 return Err(format!("{program}: 実行不可（{reason}）"));
             }
-            if stage.dynamic.is_none() {
+            if stage.dynamic.is_none() && stage.home.is_empty() {
                 let args = &stage.words[1..];
                 let valid = if crate::settings::directive(program) {
                     let cmd = crate::parser::Command {
@@ -700,6 +717,10 @@ impl Live {
                     let raw = &rest[..rest.len() - tail.len()];
                     if let Some(quoted) = edit.stage.quoted.get_mut(edit.stage.words.len()) {
                         *quoted = raw != value;
+                    }
+                    // `~` operands remain paths, so literal-option warnings still apply.
+                    if crate::parser::home_prefix(raw) && !edit.stage.words.is_empty() {
+                        edit.stage.home.push(edit.stage.words.len());
                     }
                     if value == raw
                         && (value.starts_with(['$', '@'])
@@ -941,6 +962,27 @@ mod tests {
             .unwrap();
         assert_eq!(hint.completion(), None);
         hint.display().to_owned()
+    }
+
+    #[test]
+    fn home_operands_keep_warnings_and_refusals() {
+        for line in ["chmod -R 777 ~/tree", "sed -i s/a/b/ ~/file"] {
+            assert_eq!(
+                preview(line).replace("~/", ""),
+                preview(&line.replace("~/", ""))
+            );
+        }
+        assert!(preview("session save ~/state").contains("直接指定が必要"));
+        assert!(preview("pin p ~/echo").contains("pin: 実行不可"));
+        let mut live = Live::default();
+        live.aliases
+            .insert("save".into(), vec!["pin".into(), "p".into()]);
+        let history = DefaultHistory::new();
+        let line = "save ~/echo";
+        let hint = live
+            .hint(line, line.len(), &Context::new(&history))
+            .unwrap();
+        assert!(hint.display().contains("pin: 実行不可"));
     }
 
     #[test]
