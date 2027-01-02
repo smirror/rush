@@ -56,6 +56,10 @@ When the cursor is at the end of the line and you have typed at least 2 bytes, r
 
 The first argument to `prompt` is the text to show after success, and the second is the text to show after failure. Each is limited to 120 bytes and cannot contain control characters. Use `prompt reset` to restore the defaults.
 
+## Change directories
+
+`cd` goes home. `cd DIR` accepts exactly one directory. Quote names with spaces, as in `cd "my project"`.
+
 ## Complete names with Tab
 
 Type an unquoted prefix such as `cd sr` or `cat src/ma`, then press Tab. Matches include executables on PATH, aliases, directories, and files. For `cd`, only directories qualify. rush escapes spaces, `|`, and similar characters when inserting names.

@@ -1220,6 +1220,14 @@ mod tests {
     }
 
     #[test]
+    fn cd_rejects_extra_literal_arguments() {
+        assert!(preview("cd a b").contains("実行不可（usage: cd [DIR]）"));
+        for line in ["cd", "cd 'a b'", "cd ...$argv"] {
+            assert!(!preview(line).contains("実行不可"), "{line}");
+        }
+    }
+
+    #[test]
     fn pin_describes_the_inner_stage_and_its_output() {
         for (line, expected) in [
             (

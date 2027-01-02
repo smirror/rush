@@ -88,7 +88,8 @@ pub fn action<'a>(
 ) -> Result<Action<'a>, String> {
     use Action::*;
     Ok(match (name, args) {
-        ("cd", _) => Cd(args.first()),
+        ("cd", [] | [_]) => Cd(args.first()),
+        ("cd", _) => return Err("usage: cd [DIR]".into()),
         ("pin-from", [key, field]) => PinFrom(key, field),
         ("pin-from", _) => return Err("usage: pin-from NAME RESULT.stdout|RESULT.stderr".into()),
         ("timeline" | "flow", []) => Timeline,
