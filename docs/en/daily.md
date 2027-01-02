@@ -68,18 +68,34 @@ The first argument to `prompt` is the text to show after success, and the second
 
 ### Put the working directory above the input line
 
-Run `prompt starship` interactively or add it to `~/.rushrc`. Add `gitprompt on` only if you want Git information. No external Starship installation is needed.
+The default prompt is unchanged. Run `prompt starship` interactively or put it in `~/.rushrc` and run `reload`. This built-in style needs neither fish nor Starship and ignores Starship configuration. It changes only the normal interactive prompt, not `... `, scripts or `--check`.
 
 ```text
 demo on  main [!?] is 📦 v0.2.0 via 🦀 v1.101.0 took 3s
-✦2 ❯
+✦2 stopped:1 ❯
 ```
 
-The first line shows the location, Git branch and status (`!` for changes, `?` for untracked files), package and Rust versions, and the previous command's duration if it took at least two seconds. On the second line, `✦2` means two unfinished jobs. `❯` is green on success and red on failure. With `NO_COLOR`, failure is shown as `! ❯`.
+- The first line shows a shortened directory, with `🔒` if the write check reports permission denied or a read-only filesystem. SSH environment variables trigger a host name and, when known, a user name. The user also appears for effective root or when `USER` differs from `LOGNAME`. Container environment variables or marker files can add `[container]`.
+- `❯` is green on success and red on failure. Look above it for the status (`✘ 1`). Launch failures can add `126 cannot execute` or `127 command not found`; a reported signal can give `✘ 137 SIGKILL`. A numeric exit alone does not imply a cause. For pipelines, check the final stage, not every stage. `took` appears from two seconds onward.
+- `✦` means one unfinished job; `✦2 stopped:1` means two, one stopped. No jobs means no count. `NO_COLOR` keeps `PROD` and marks failure with `!` on the input line. Dumb terminals or non-UTF-8 locales use alternatives such as `[locked]`, `jobs:2` and `>`.
+- Enable `gitprompt on` for branch and status (`!` changed, `?` untracked).
 
-The prompt never runs project commands or `rustc`. It displays a literal package version from the current directory's `Cargo.toml` and an installed rustup toolchain only when its selection can be verified. It omits items when space is limited, a probe times out or information is missing or ambiguous. `gitprompt off` skips Git probes.
+The prompt never runs project commands or `rustc`. It displays a literal package version from the current directory's `Cargo.toml` and an installed rustup toolchain only when its selection can be verified. `gitprompt off` skips Git probes.
 
-Use `prompt reset` to restore the default or specify a fixed prompt to leave this style. The Git setting stays independent. Use `reload` after editing the settings file.
+### Mark production Kubernetes contexts
+
+```rush
+prompt starship
+kubeprod 'prod-*'
+kubealias 'prod-west' 'west'
+kubeshow auto
+```
+
+`kubeprod` matches the **original context name**; only `*` is a wildcard. Production is never inferred. `kubealias` changes only the displayed name of an exact match. With these settings, `prod-west` in namespace `payments` appears as `PROD west (payments)` (red when colored).
+
+`kubeshow auto` (default) puts only registered production matches in the header. With no patterns it skips the header lookup. `kubeshow always` also shows other targets, e.g. `k8s dev (default)`. A failed lookup shows `接続先不明` (unknown target) if space permits. Narrow displays may shorten the path or omit details, even jobs or status; a resolved `PROD` label stays and may wrap. Slow or uncertain probes may leave fields out. Check the [live preview](live.md) for command-specific overrides.
+
+`kubeprod --clear` removes all patterns; `kubealias --clear` removes all display names. `prompt reset` restores the default and `prompt 'OK> ' 'ERR> '` selects fixed text. Neither clears Git or Kubernetes settings. `reload` replaces session settings from defaults plus `~/.rushrc` only if the whole file is valid.
 
 ## Change directories
 

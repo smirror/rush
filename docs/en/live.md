@@ -33,7 +33,7 @@ The preview interprets the options you entered. It cannot guarantee whether the 
 
 The preview describes `ls` as a listing, `ls -la` as a detailed listing including hidden files, and `grep -in` as a case-insensitive search with line numbers. The same [command definitions](../../src/live/definitions.rs) apply to [aliases](daily.md). After `alias la='ls -la'`, typing `la` shows the expansion and its explanation.
 
-If rush can determine the arguments to a built-in or settings command after one round of alias expansion, it checks them just as it would at execution time. For example, `exit invalid`, `reload extra`, and `suggest invalid` show `実行不可` (cannot run). The preview does not apply settings or read files. It cannot predict outcomes that depend on runtime state, such as whether a job is still alive or a file exists.
+If rush can determine the arguments to a built-in or settings command after one round of alias expansion, it checks them just as it would at execution time. For example, `exit invalid`, `reload extra`, and `suggest invalid` show `実行不可` (cannot run). These argument checks neither apply settings nor read files. It cannot predict outcomes that depend on runtime state, such as whether a job is still alive or a file exists.
 
 Call functions directly by name. If a function named `pin` exists and you define `alias p pin`, `p result printf ok > out` does not pin a result. rush rejects it as a function call through an alias. When a rejected stage prevents the entire pipeline from starting, the preview does not say that earlier or later stages will overwrite files or pin results either.
 
@@ -42,6 +42,16 @@ Call functions directly by name. If a function named `pin` exists and you define
 `ls | grep foo` shows `[テキスト]` (text), while `gzip -c file | grep foo` shows `[型注意: gzip → テキスト]` (type warning: gzip to text).
 
 These hints reflect typical command combinations. rush does not inspect the data or verify the identity of the executables. It avoids assumptions about unknown types, such as the output of `cat`, and omits warnings for stages with redirection. Type warnings neither block execution nor convert data.
+
+## Check the Kubernetes target before Enter
+
+With [the built-in `prompt starship` style](daily.md), typing `kubectl`, `helm` or `k9s` can add `[未実行] k8s dev (default)` even in `kubeshow auto`. This single-line hint needs the interactive preview helper. It is absent with `RUSH_NO_PREVIEW` set at startup, `TERM=dumb`, continuation or multiline input, or a default or fixed prompt. `NO_COLOR` alone does not disable it.
+
+- `kubectl --context prod-west -n billing get pods` can show `PROD west (billing)` with the guide’s settings, even when the current context is `dev`. Adding `-ojson` does not change the target. `kubectl --context prod-west get pods -A` covers all namespaces, so the hint reads `PROD west (all namespaces)`. A command alias such as `alias k='kubectl --context prod-west'` works too. Use `--namespace` or `-n`; for Helm use `--kube-context` rather than `--context`. Helm flags take precedence over session `HELM_KUBECONTEXT` and `HELM_NAMESPACE`.
+- To set the environment for one invocation, use `env KUBECONFIG=other kubectl get pods`. The preview also recognizes `KUBECONFIG=other kubectl get pods`, **but the bare assignment prefix is not new rush execution syntax**. `kubectl --kubeconfig other get pods` selects just that file instead of the environment’s list.
+- Otherwise rush reads `$KUBECONFIG` (colon-separated), or `~/.kube/config` if unset or empty. The first nonempty `current-context` and first whole entry for each context win. A missing or empty namespace means `default`. An override still needs a defined context.
+
+A relevant edit rechecks file metadata, so the hint can reflect an atomic file replacement while the printed header still shows the old context. A failed lookup, timeout or ambiguous input such as `kubectl --context` can show `接続先不明` (unknown target), not the last known target. Unrecognized forms may get no hint. This is not a full CLI parser or an execution guard.
 
 ## Complete input with Tab
 
@@ -64,12 +74,12 @@ The display refreshes at the end of the buffered input and before a control char
 
 ## Preview scope and limits
 
-The [preview implementation](../../src/live.rs) uses the input line, session aliases, and built-in definitions. It recognizes quoting, escapes, leading options, `--`, pipeline stages, and redirections from the syntax. It does not evaluate variables or expressions, resolve the actual executable, or check the meaning of every option. Targets are shown before argument expansion. The preview cannot guarantee the effects or success of a command.
+The general [preview implementation](../../src/live.rs) uses the input line, session aliases, and built-in definitions. It recognizes quoting, escapes, leading options, `--`, pipeline stages, and redirections from the syntax. It does not evaluate variables or expressions, resolve the actual executable, or check the meaning of every option. Targets are shown before argument expansion. The preview cannot guarantee the effects or success of a command.
 
-- Previews never read or write files. Even Tab completion does not start commands, read standard input, communicate over the network, or write data. rush never tries out unknown commands or arguments.
-- Each request is limited to 4,096 input bytes and 96 words and operators combined. The lexer checks elapsed time at token boundaries against a 5 ms budget. Exceeding a limit suppresses both previews and completion candidates. Tab searches have a separate time budget.
-- If the explanation exceeds 120 characters, rush marks the shortened text with `…（部分表示）` (partial display).
-- rush processes only the current line synchronously on each edit. There is no delay, background processing, or result cache, so stale results cannot arrive after an edit. Time budgets exclude terminal rendering and do not guarantee response times.
+- The only file access for explanations is the optional [kubeconfig check and refresh](design.md). Neither previews nor Tab completion launch commands, read standard input, contact services or write files.
+- The general scanner handles up to 4,096 bytes and 96 words and operators combined. It checks a 5 ms budget at token boundaries. Limits can replace the explanation with `上限超過のため省略` or suppress candidates. The Kubernetes lookup uses the remaining time. Tab searches have a separate budget.
+- The target and explanation normally share a 120-character budget. A production target wraps in full even if it exceeds that budget. The hint shows `PROD` and the target in red (plain text with `NO_COLOR`), including when a command overrides a non-production context. Overlong non-production labels become a warning instead of a partial name. Shortened explanations end in `…（部分表示）` (partial display).
+- rush generates the explanation for the current edit synchronously. The kubeconfig reader has a separate worker and cache. Time budgets exclude terminal rendering and do not guarantee response times.
 
 ## Verify the behavior
 

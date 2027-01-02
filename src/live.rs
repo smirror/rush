@@ -1,4 +1,4 @@
-//! 説明にファイル I/O は使わない。ローカルの名前探索は明示的な Tab に限る。
+//! 説明中のファイル参照は選択式の Kubernetes 設定更新だけ。名前探索は Tab に限る。
 use crate::dispatch::{self, Target};
 use crate::settings::{Aliases, Settings};
 use rustyline::{
@@ -33,6 +33,8 @@ pub struct Live {
     // inherited PATH only for explicit Tab; unset/overridden PATH is final.
     path: Option<std::cell::OnceCell<String>>,
     home: Option<String>,
+    kube: Option<crate::kube::View>,
+    kube_color: bool,
     aliases: Aliases,
     suggest: bool,
     color: bool,
@@ -47,6 +49,8 @@ impl Default for Live {
             budget: Duration::from_millis(5),
             path: None,
             home: None,
+            kube: None,
+            kube_color: false,
             aliases: Aliases::default(),
             suggest: false,
             color: false,
@@ -119,6 +123,11 @@ impl Hinter for Live {
     type Hint = Explanation;
 
     fn hint(&self, line: &str, pos: usize, ctx: &Context<'_>) -> Option<Explanation> {
+        // Empty initial buffers have neither a command nor a history prefix.
+        // A continuation can still require diagnostics about the prior lines.
+        if line.is_empty() && self.prefix.as_deref() == Some("") {
+            return None;
+        }
         let start = Instant::now();
         let buffer = line;
         let multiline = line.contains('\n');
@@ -155,17 +164,43 @@ impl Hinter for Live {
                 text = format!("{safe} {text}");
             }
         }
-        if text.is_empty() && !self.suggest {
+        let target = if pending || multiline {
+            None
+        } else {
+            self.kube.as_ref().and_then(|view| {
+                view.hint(line, &self.aliases, &self.functions, start + self.budget)
+            })
+        };
+        if text.is_empty() && !self.suggest && target.is_none() {
             return None;
         }
-        let mut hint = if text.is_empty() {
+        let mut hint = if text.is_empty() && target.is_none() {
             String::new()
         } else {
             String::from("  [未実行] ")
         };
+        let mut remaining = MAX_CHARS;
+        if let Some(target) = target {
+            // Production names are bounded by the reader, not the explanation
+            // budget. Allow wrapping rather than hiding the actual destination.
+            let label = if target.production || target.text.chars().count() < MAX_CHARS {
+                &target.text
+            } else {
+                "接続先不明（名前が長すぎます）"
+            };
+            if target.production && self.kube_color {
+                hint.push_str("\x1b[1;31m");
+                hint.push_str(label);
+                hint.push_str("\x1b[0m");
+            } else {
+                hint.push_str(label);
+            }
+            hint.push(' ');
+            remaining = remaining.saturating_sub(label.chars().count() + 1);
+        }
         if start.elapsed() >= self.budget {
             hint.push_str(LIMIT);
-        } else if let Some((end, _)) = text.char_indices().nth(MAX_CHARS) {
+        } else if let Some((end, _)) = text.char_indices().nth(remaining) {
             hint.push_str(&text[..end]);
             hint.push_str("…（部分表示）");
         } else {
@@ -374,6 +409,11 @@ impl Live {
     pub fn configure(&mut self, settings: &Settings) {
         self.path = Some(settings.env.completion_path());
         self.home = settings.env.get("HOME");
+        self.kube = (matches!(settings.prompt, crate::settings::Prompt::Starship)
+            && settings.env.get("TERM").as_deref() != Some("dumb"))
+        .then(|| crate::kube::View::new(settings));
+        // Match the header even when syntax highlighting is disabled.
+        self.kube_color = self.kube.is_some() && settings.env.get("NO_COLOR").is_none();
         self.color = settings.highlight
             && std::env::var_os("NO_COLOR").is_none()
             && std::env::var("TERM").as_deref() != Ok("dumb");

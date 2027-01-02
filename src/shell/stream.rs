@@ -2,7 +2,7 @@
 //! The interpreter drives the reader; backpressure is the kernel pipe's job.
 use super::{INTERRUPTED, Inputs, Shell, builtin};
 use crate::{
-    language::{RecordMode, Records, Variables},
+    language::{Outcome, RecordMode, Records, Variables},
     parser,
     runtime::{self, Job, Mode, State},
     timeline::Destination,
@@ -63,7 +63,7 @@ pub(super) fn open(
 }
 
 fn interrupted() -> bool {
-    INTERRUPTED.load(Ordering::Relaxed)
+    INTERRUPTED.load(Ordering::Relaxed) != 0
 }
 
 impl Records for Producer {
@@ -122,14 +122,14 @@ impl Records for Producer {
         Ok(Some(item))
     }
 
-    fn finish(mut self: Box<Self>, cancel: bool) -> (u64, i32) {
-        let code = self
-            .job
-            .finish_managed(cancel, interrupted)
-            .unwrap_or_else(|e| {
+    fn finish(mut self: Box<Self>, cancel: bool) -> (u64, Outcome) {
+        let result = match self.job.finish_managed(cancel, interrupted) {
+            Ok(code) => Outcome::completed(code, self.job.final_signal()),
+            Err(e) => {
                 eprintln!("rush: stream: {e}");
-                1
-            });
-        (self.entry, code)
+                Outcome::status(1)
+            }
+        };
+        (self.entry, result)
     }
 }

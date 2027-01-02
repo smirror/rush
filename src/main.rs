@@ -1,6 +1,7 @@
 mod completion;
 mod dispatch;
 mod helper;
+mod kube;
 mod language;
 mod live;
 mod navigation;

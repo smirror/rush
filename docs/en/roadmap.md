@@ -29,9 +29,9 @@ rush aims to let you safely automate work without rewriting the commands you tri
 
 ### 2. See the target and the previous result before pressing Enter
 
-Phase A of [issue #45](https://github.com/smirror/rush/issues/45) is partially implemented. `prompt starship` puts the location and input on separate lines. It shows success or failure, elapsed time for commands taking at least two seconds, and the number of unfinished jobs. Use `prompt reset` to restore the default. **This display does not tell you whether you are targeting production.**
+Phase A of [issue #45](https://github.com/smirror/rush/issues/45) adds location and result indicators to the opt-in [two-line prompt](daily.md) (`prompt starship`): directory write access, SSH host, user, container, failure status and known cause, elapsed time from two seconds, and unfinished and stopped jobs. The default is unchanged.
 
-- **Remaining in phase A**: indicate a non-writable directory, SSH host, user, container, exit code and signal name, and distinguish stopped jobs. The Kubernetes context and namespace need to reflect command-line overrides and configuration changes. How to read the configuration and how users register production targets are still open questions.
+- **Kubernetes**: `kubeprod` marks user-selected contexts. The [live preview](live.md) checks kubeconfig changes and supported overrides. This is a hint, not verification of the destination or a safeguard against execution.
 - **Later proposals**: phase B covers cloud, Docker and Terraform targets; C covers terminal integration and completion notifications; D covers Git details, tool versions and virtual environments. The two-line prompt already includes some of D: Git information with `gitprompt on`, plus package and Rust versions when they can be determined.
 
 ## Ideas for simpler automation
