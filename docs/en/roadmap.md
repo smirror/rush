@@ -6,7 +6,7 @@ rush aims to let you automate work without rewriting the commands you tried at t
 
 ## Available today
 
-- [Everyday use](daily.md): configure aliases and environment variables, use [previews and completion](live.md), inspect pipeline stages with `flow`, and compare [saved results](workspace.md).
+- [Everyday use](daily.md): configure aliases and environment variables, use [previews and completion](live.md), inspect pipeline stages with `flow`, and compare [saved results](workspace.md). Start without input history using `rush --no-history`.
 - [From the prompt to a script](automation.md) ([issue #18](https://github.com/smirror/rush/issues/18)): receive arguments through `argv`, reuse captured output, and check syntax with `--check` without running commands.
 - [Functions and pipelines](composition.md) ([issue #19](https://github.com/smirror/rush/issues/19)): place functions in a pipeline, pass an array as separate arguments, send bytes to standard input, and process large outputs incrementally.
 
@@ -36,7 +36,6 @@ Recognize these flags in the first argument position and display usage or versio
 
 | Feature | Current behavior and proposed change |
 |---|---|
-| Private input | `suggest off` hides suggestions but still saves history. Cancelling a block with Ctrl+C can leave earlier lines accepted with Enter in history. Offer a mode that omits commands from both search and the history file, and discard cancelled blocks as a unit. |
 | Function and variable completion | Tab can complete `$r.dur` to `$r.duration`, but it doesn't offer the same help for user-defined functions or ordinary variable names. Offer in-scope names on explicit Tab without exposing values or function bodies. |
 | Configuration checks | `suggest maybe` passes a script syntax check but fails on `reload`. Provide a check that applies the rules of `.rushrc` and reports the line and reason without changing the session. |
 | Array and JSON access | You can iterate over arrays with `for`, but not select an element by index or read the number of arguments in `argv`. A literal JSON key `team.name` also needs a way to distinguish it from nested fields. Report missing keys, out-of-range indexes and type errors separately. |

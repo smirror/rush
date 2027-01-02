@@ -106,7 +106,7 @@ impl Drop for Terminal {
 type Inputs = Vec<tempfile::TempPath>;
 
 pub struct Shell {
-    history: Option<PathBuf>,
+    history_enabled: bool,
     controls_tty: bool,
     stream_depth: usize,
     interactive: bool,
@@ -136,7 +136,7 @@ pub fn function_stage(payload: &[u8]) -> io::Result<(std::process::ExitCode, boo
         i32,
         usize,
     ) = serde_json::from_slice(payload)?;
-    let mut shell = Shell::new(None);
+    let mut shell = Shell::new(false);
     shell.settings = settings;
     shell.workspace = workspace;
     shell.status = status;
@@ -153,9 +153,9 @@ pub fn function_stage(payload: &[u8]) -> io::Result<(std::process::ExitCode, boo
 }
 
 impl Shell {
-    pub fn new(history: Option<PathBuf>) -> Self {
+    pub fn new(history_enabled: bool) -> Self {
         Self {
-            history,
+            history_enabled,
             controls_tty: Terminal::owner().is_some(),
             stream_depth: 0,
             interactive: false,
@@ -270,10 +270,17 @@ impl Shell {
 
     fn repl(&mut self, language: &mut Language) -> Result<(), DynError> {
         let interactive = self.interactive;
-        let history = self.history.take().filter(|_| interactive);
-        if let Some(path) = &history {
-            self.settings.load(&path.with_file_name(".rushrc"));
+        let home = interactive.then(dirs::home_dir).flatten();
+        if let Some(home) = &home {
+            self.settings.load(&home.join(".rushrc"));
         }
+        // Search and suggestions only see the editor's history. In private mode
+        // leave it empty: neither load a file nor add entries during the session.
+        let record = interactive && self.history_enabled;
+        let history = home
+            .filter(|_| record)
+            .map(|home| home.join(".rush_history"));
+        let mut pending = Vec::new();
         let mut rl = Editor::<Live, DefaultHistory>::new()?;
         if interactive {
             // Ctrl+J inserts an editable line break. Enter submits the buffer.
@@ -338,6 +345,7 @@ impl Shell {
                 Ok(line) => line,
                 Err(ReadlineError::Interrupted) => {
                     source.clear();
+                    pending.clear();
                     depth = 0;
                     continue;
                 }
@@ -350,13 +358,18 @@ impl Shell {
                 }
                 Err(e) => return Err(e.into()),
             };
-            if interactive {
-                rl.add_history_entry(line.as_str())?;
-            }
             depth = crate::live::block_depth(depth, &line);
             source.push_str(&line);
             source.push('\n');
+            // Preserve each Enter submission (including embedded Ctrl+J breaks),
+            // but commit them only when the whole block has been accepted.
+            if record {
+                pending.push(line);
+            }
             if depth == 0 {
+                for entry in pending.drain(..) {
+                    rl.add_history_entry(entry)?;
+                }
                 self.evaluate(language, &source);
                 // Piped input is incremental, but a failed try: ends the script,
                 // not just the line or block that happened to contain it.
