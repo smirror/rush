@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const MAX_BYTES: usize = 4096;
 const MAX_TOKENS: usize = 96;
+const MAX_CANDIDATES: usize = 100;
 const MAX_CHARS: usize = 120;
 const LIMIT: &str = "上限超過のため省略";
 mod color;
@@ -24,7 +25,7 @@ const PATH: &[&str] = &["./"];
 
 pub struct Live {
     typed: typed::Candidates,
-    functions: std::collections::HashSet<String>,
+    functions: std::collections::BTreeSet<String>,
     // Earlier Enter lines of an unfinished block. None means over budget.
     prefix: Option<String>,
     budget: Duration,
@@ -217,14 +218,23 @@ impl Completer for Live {
         // offset back. Only the current statement determines Tab candidates.
         let current = line[..pos].rsplit('\n').next().unwrap_or_default();
         if let Some(result) = self.typed.statement(current, pos) {
-            return Ok(result);
+            return Ok(if start.elapsed() < self.budget {
+                result
+            } else {
+                (pos, vec![])
+            });
         }
         let Ok(Some(mut edit)) = self.scan(current, true, start) else {
             return Ok((pos, vec![]));
         };
         if let Some(name) = edit.stage.words.first() {
             let decision = self.decision(name);
-            if matches!(decision.target, Target::Language | Target::Function) {
+            // Direct function arguments accept references, but not the
+            // builtin's other completions when a function shadows its name.
+            if decision.target == Target::Language
+                || (decision.target == Target::Function
+                    && (decision.replacement.is_some() || !edit.prefix.starts_with('$')))
+            {
                 return Ok((pos, vec![]));
             }
             edit.stage.expand(&decision);
@@ -260,7 +270,10 @@ impl Completer for Live {
             matches.extend(
                 self.aliases
                     .keys()
+                    .chain(&self.functions)
+                    .take_while(|_| start.elapsed() < self.budget)
                     .filter(|s| crate::completion::matches_name(s, edit.prefix))
+                    .take(MAX_CANDIDATES)
                     .cloned(),
             );
         }
@@ -281,6 +294,7 @@ impl Completer for Live {
         let mut seen = std::collections::HashSet::new();
         matches.retain(|name| seen.insert(name.clone()));
         crate::completion::rank(edit.prefix, &mut matches);
+        matches.truncate(MAX_CANDIDATES);
         let start = if matches.is_empty() {
             pos
         } else {
