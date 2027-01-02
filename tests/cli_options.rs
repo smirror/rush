@@ -52,7 +52,9 @@ fn options_after_script_name_are_literal_arguments() {
     let tmp = tempdir().unwrap();
     fs::write(
         tmp.path().join("task.rush"),
-        "for item in argv {\n    printf '<%s>' $item\n}",
+        r#"for item in argv {
+    sh -c 'printf "<%s>" "$1"' sh $item
+}"#,
     )
     .unwrap();
     assert_eq!(
