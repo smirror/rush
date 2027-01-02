@@ -5,6 +5,7 @@ mod language;
 mod live;
 mod navigation;
 mod parser;
+mod prompt;
 mod runtime;
 mod settings;
 mod shell;

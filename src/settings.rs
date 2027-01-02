@@ -15,13 +15,21 @@ use std::{
 pub type Aliases = BTreeMap<String, Vec<String>>;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
+pub enum Prompt {
+    #[default]
+    Default,
+    Fixed(String, String),
+    Starship,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     pub aliases: Aliases,
     pub env: Environment,
     pub suggest: bool,
     pub git_prompt: bool,
     pub highlight: bool,
-    pub prompts: Option<(String, String)>,
+    pub prompt: Prompt,
 }
 
 fn simple(text: &str) -> Result<Command, String> {
@@ -88,7 +96,7 @@ pub(crate) enum Change {
     Highlight(bool),
     GitPrompt(bool),
     Suggest(bool),
-    Prompt(Option<(String, String)>),
+    Prompt(Prompt),
     Alias(String, Vec<String>),
     Unalias(String),
     Env(String, Option<String>),
@@ -163,15 +171,20 @@ impl Settings {
                 }
             }
             "prompt" => Change::Prompt(match args {
-                [reset] if reset == "reset" => None,
+                [style] if style == "reset" => Prompt::Default,
+                [style] if style == "starship" => Prompt::Starship,
                 [ok, fail]
                     if args.iter().all(|s| {
                         !s.trim().is_empty() && s.len() <= 120 && !s.chars().any(char::is_control)
                     }) =>
                 {
-                    Some((ok.clone(), fail.clone()))
+                    Prompt::Fixed(ok.clone(), fail.clone())
                 }
-                _ => return Err("usage: prompt 'OK> ' 'ERR> ' | prompt reset".into()),
+                _ => {
+                    return Err(
+                        "usage: prompt 'OK> ' 'ERR> ' | prompt starship | prompt reset".into(),
+                    );
+                }
             }),
             "alias" => {
                 validate_alias(cmd)?;
@@ -245,7 +258,7 @@ impl Settings {
             Change::Highlight(enabled) => self.highlight = enabled,
             Change::GitPrompt(enabled) => self.git_prompt = enabled,
             Change::Suggest(enabled) => self.suggest = enabled,
-            Change::Prompt(prompts) => self.prompts = prompts,
+            Change::Prompt(prompt) => self.prompt = prompt,
             Change::Alias(name, argv) => {
                 self.aliases.insert(name, argv);
             }
@@ -266,5 +279,35 @@ impl Settings {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_style_is_independent_and_reload_is_atomic() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(".rushrc");
+        let mut settings = Settings::default();
+        assert!(matches!(settings.prompt, Prompt::Default));
+        std::fs::write(&path, "prompt starship\nprompt invalid\n").unwrap();
+        settings.load(&path);
+        assert!(matches!(settings.prompt, Prompt::Starship));
+        assert!(!settings.git_prompt);
+        settings
+            .parse("gitprompt on\nprompt 'OK> ' 'ERR> '", true)
+            .unwrap();
+        assert!(
+            matches!(&settings.prompt, Prompt::Fixed(ok, err) if ok == "OK> " && err == "ERR> ")
+        );
+        assert!(settings.reload(&path).is_err());
+        assert!(settings.git_prompt && matches!(settings.prompt, Prompt::Fixed(..)));
+        std::fs::write(&path, "prompt starship\ngitprompt on\n").unwrap();
+        settings.reload(&path).unwrap();
+        assert!(settings.git_prompt && matches!(settings.prompt, Prompt::Starship));
+        settings.parse("prompt reset", true).unwrap();
+        assert!(settings.git_prompt && matches!(settings.prompt, Prompt::Default));
     }
 }
