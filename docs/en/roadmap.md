@@ -2,7 +2,7 @@
 
 [日本語](../roadmap.md) · [Documentation](README.md) · [Design](design.md)
 
-rush aims to let you automate work without rewriting the commands you tried at the prompt. The first priorities are to **run commands in the intended directory** and **catch mistakes before you press Enter**.
+rush aims to let you safely automate work without rewriting the commands you tried at the prompt. The first priorities are to **keep the target consistent however you enter a command** and **make the target and previous failures clear before you run it**.
 
 ## Available today
 
@@ -10,35 +10,37 @@ rush aims to let you automate work without rewriting the commands you tried at t
 - [From the prompt to a script](automation.md) ([issue #18](https://github.com/smirror/rush/issues/18)): receive arguments through `argv`, reuse captured output, and check syntax with `--check` without running commands.
 - [Functions and pipelines](composition.md) ([issue #19](https://github.com/smirror/rush/issues/19)): place functions in a pipeline, pass an array as separate arguments, send bytes to standard input, and process large outputs incrementally.
 
-## Behaviors to fix first
+### Safeguards against unintended execution and writes
 
-The following observations are from `a1f475f`. **The changes described below are proposals, not features you can use yet.**
-
-### 1. Reject extra arguments rather than silently ignoring them
-
-Given two directories named `a` and `b`, `try: cd a b` ignores `b` and changes into `a`. Because the command succeeds, a subsequent `printf reached > output` writes to `a/output`. Passing two arguments to `cd ...$argv` has the same effect.
-
-The proposed rule is to accept zero or one argument to `cd`. Extra arguments should leave the directory unchanged, and `try:` should stop subsequent writes. A quoted path such as `'two words'` must still count as one argument. `exit 7 8` and `jobs extra` also ignore extra arguments. The preview and runtime should enforce the same rules for each built-in.
-
-### 2. Keep the working directory consistent across processes
-
-**Implemented.** `cd` and `jump` now update `PWD` and `OLDPWD` for rush and its children using physical paths. See [Change directories](daily.md#change-directories).
-
-### 3. Distinguish help requests from script paths
-
-Today, `rush --help` and `rush --version` treat the argument as a file name. If the file doesn't exist, the command fails. If it exists, rush runs it.
-
-Recognize these flags in the first argument position and display usage or version information without executing a file. Explicit paths such as `rush ./--help` should still work. In `rush task.rush --help`, the flag should remain an argument to the script.
-
-## Features to consider next
-
-| Feature | Current behavior and proposed change |
+| Operation | Current behavior |
 |---|---|
-| Configuration checks | `suggest maybe` passes a script syntax check but fails on `reload`. Provide a check that applies the rules of `.rushrc` and reports the line and reason without changing the session. |
-| Array and JSON access | You can iterate over arrays with `for`, but not select an element by index or read the number of arguments in `argv`. A literal JSON key `team.name` also needs a way to distinguish it from nested fields. Report missing keys, out-of-range indexes and type errors separately. |
+| `cd` and `jump` | `cd` accepts zero or one argument after expansion. `try: cd a b` leaves the directory unchanged and stops subsequent writes. `cd 'two words'` passes one argument. After a successful change, both commands [update `PWD` and `OLDPWD` using physical paths](daily.md#change-directories). |
+| Startup options | `rush --help` and `rush --version` do not execute files with those names. An explicit path such as `rush ./--help` runs the file. `rush task.rush --help` passes `--help` to the script. |
+| [Arguments and redirection](language.md) | `$env.NAME` reads the session value in assignments, comparisons, functions and external commands. JSON `null` does not implicitly become an argument, either alone or in an expanded array. `1>` redirects standard output. Unsupported forms such as `3>` and `&>` fail before any file is changed. `exit` accepts status codes from 0 to 255. |
+| [Jobs and interrupts](interactive.md) | Ctrl+C or Ctrl+\ interrupts an interactive `wait` without losing the job. `&` does not detach a job. Even `nohup` does not guarantee that a job will outlive the shell. |
+
+## Priorities
+
+### 1. Keep the intended target from input to execution
+
+- **Home directory completion** ([issue #40](https://github.com/smirror/rush/issues/40)): an unquoted `~` or `~/…` written directly as an ordinary argument uses `HOME` at execution time. But if both the home directory and `./~/` contain a file named `same`, pressing Tab after `cat ~/sa` selects `./~/same`. For now, type the full home path without pressing Tab. The proposed fix is to complete an explicit `~/` from home and an explicit `./~/` from the working directory.
+- **Reloading settings**: a successful `reload` resets overrides for `PWD` and `OLDPWD` without changing directories. A child process may receive a value that differs from its actual location. Whether to preserve the values set by directory changes and how to handle explicit settings in `.rushrc` remain open questions.
+- **Built-in arguments**: `exit 7 8` uses only the first value, and `jobs extra` ignores the extra argument. One proposal is to reject these forms and apply the same rules in the preview and at execution time.
+
+### 2. See the target and the previous result before pressing Enter
+
+Phase A of [issue #45](https://github.com/smirror/rush/issues/45) is partially implemented. `prompt starship` puts the location and input on separate lines. It shows success or failure, elapsed time for commands taking at least two seconds, and the number of unfinished jobs. Use `prompt reset` to restore the default. **This display does not tell you whether you are targeting production.**
+
+- **Remaining in phase A**: indicate a non-writable directory, SSH host, user, container, exit code and signal name, and distinguish stopped jobs. The Kubernetes context and namespace need to reflect command-line overrides and configuration changes. How to read the configuration and how users register production targets are still open questions.
+- **Later proposals**: phase B covers cloud, Docker and Terraform targets; C covers terminal integration and completion notifications; D covers Git details, tool versions and virtual environments. The two-line prompt already includes some of D: Git information with `gitprompt on`, plus package and Rust versions when they can be determined.
+
+## Ideas for simpler automation
+
+- **Configuration checks**: `suggest maybe` passes a script syntax check with `--check` but fails on `reload`. A dedicated check could apply the rules of `.rushrc` and report the line and reason without changing the session.
+- **Array and JSON access**: you can iterate over arrays with `for`, but not select an element by index or read the number of arguments in `argv`. We also need a way to distinguish a literal JSON key `team.name` from the field `name` nested under `team`. Diagnostics should distinguish out-of-range indexes, missing keys and type errors.
 
 ## Performance and compatibility
 
-The macOS startup target is a median of at most 4 ms for each of three sets of 61 trials and for all 183 trials combined, using the [same measurement procedure](distribution.md#measuring-startup). Startup improvements should not slow down the first keystroke, editing long lines or Tab completion.
+The macOS startup target for the default prompt is a median of at most 4 ms for each of three sets of 61 trials and for all 183 trials combined, using the [same measurement procedure](distribution.md#measuring-startup). The release build in [PR #53](https://github.com/smirror/rush/pull/53) with previews enabled measured 3.788 / 3.734 / 3.684 ms per set and 3.724 ms overall. These historical results are not guarantees for the current build or the two-line prompt. Comparisons should also cover the first keystroke, editing long lines and Tab completion.
 
 Ordinary pipelines must continue to stream bytes unchanged. Completion must not run the command being edited, and rush must not pass unrecognized input to another shell.
