@@ -110,6 +110,10 @@ def exercise(root):
         enter('kubeshow auto')
         for line, target in [('echo kubectl', None), ('helm list', DEV), ('k9s', DEV),
                              ('kubectl --context prod-west get pods', PROD),
+                             ('kubectl --context prod-west get pods -ojson', PROD),
+                             ('kubectl --context prod-west get pods -A', 'PROD west (all namespaces)'),
+                             ('kubectl --context prod-west get pods -A -n dev -o wide',
+                              'PROD west (all namespaces)'),
                              ('kubectl --context=dev -n billing get pods', 'dev (billing)'),
                              ('env KUBECONFIG=other kubectl get pods', 'east (reports)'),
                              ('KUBECONFIG=other kubectl get pods', 'east (reports)'),
@@ -186,12 +190,35 @@ def exercise(root):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 36, 0, 0))
         enter('true', f'PROD {name} (ns)')
         os.write(fd, b'\x1b[200~kubectl get pods\x1b[201~')
-        read('[未実行] PROD（接続先名が長すぎます）'.encode())
+        read(f'[未実行] PROD {name} (ns)'.encode())
         cancel(f'PROD {name} (ns)')
         config(kube, 'prod-west', contexts)
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 120, 0, 0))
         reset = command('prompt reset')
         assert 'rush' in reset and PROD not in reset, reset
+
+    def colored_override(fd, command, until):
+        # The header has no production label: only the command overrides dev.
+        mark = '❯\x1b[0m '.encode()
+        name = 'prod-' + '東京' * 70
+        config(kube, 'dev', contexts + [(name, 'billing')])
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 36, 0, 0))
+        for line in ('prompt starship', "kubeprod 'prod-*'"):
+            command(line, False)
+            assert b'PROD ' not in until(mark)
+        for context, flags, namespace in [('prod-west', '-ojson', 'payments'),
+                                          ('prod-west', '-A', 'all namespaces'),
+                                          (name, '-ojson', 'billing')]:
+            line = f'kubectl --context {context} get pods {flags}'
+            os.write(fd, b'\x1b[200~' + line.encode() + b'\x1b[201~')
+            until('[未実行] '.encode())
+            hint = until(b'\r').decode()
+            assert hint.startswith(f'\x1b[1;31mPROD {context} ({namespace})\x1b[0m'), hint
+            os.write(fd, b'\x03')
+            until(b'\x1b[?2004l')
+            assert b'PROD ' not in until(mark)
+        command('echo editing-ok', False)
+        assert until(mark).count(b'editing-ok\r\n') == 1
 
     def merged(fd, command, until):
         command('prompt starship', False)
@@ -215,6 +242,9 @@ def exercise(root):
         (root / '.rushrc').unlink()
         with patch.dict(os.environ, RUSH_NO_PREVIEW='1'):
             session(str(root), no_preview)
+        with patch.dict(os.environ):
+            del os.environ['NO_COLOR']
+            session(str(root), colored_override)
         # First current-context and first definition of each map key win.
         files = [root / name for name in ('a', 'b', 'c')]
         config(files[0], 'shared', [('other', None)])

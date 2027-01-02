@@ -47,7 +47,7 @@ rush は別名を展開してから、短いオプションを左から 1 文字
 
 [組み込みの `prompt starship`](daily.md) で `kubectl`、`helm`、`k9s` を入力すると、`kubeshow auto` でも `[未実行] k8s dev (default)` などが出ます。対話時の入力支援が有効な 1 行入力だけが対象です。起動時に `RUSH_NO_PREVIEW` を設定した場合、`TERM=dumb`、継続行、複数行入力、既定・固定プロンプトでは接続先の説明は出ません。`NO_COLOR` だけでは無効になりません。
 
-- `kubectl --context prod-west -n billing get pods` は、ガイドの設定なら現在の context が `dev` でも `PROD west (billing)` と表示できます。`alias k='kubectl --context prod-west'` のようなコマンドの別名も反映します。namespace は `--namespace` または `-n`、Helm の context は `--context` ではなく `--kube-context` で指定します。Helm のオプションはセッションの `HELM_KUBECONTEXT`、`HELM_NAMESPACE` より優先します。
+- `kubectl --context prod-west -n billing get pods` は、ガイドの設定なら現在の context が `dev` でも `PROD west (billing)` と表示できます。`-ojson` を付けても接続先は変わりません。`kubectl --context prod-west get pods -A` は全 namespace が対象なので `PROD west (all namespaces)` と表示します。`alias k='kubectl --context prod-west'` のようなコマンドの別名も反映します。namespace は `--namespace` または `-n`、Helm の context は `--context` ではなく `--kube-context` で指定します。Helm のオプションはセッションの `HELM_KUBECONTEXT`、`HELM_NAMESPACE` より優先します。
 - 1 回の実行だけ環境変数を変えるには `env KUBECONFIG=other kubectl get pods` を使います。`KUBECONFIG=other kubectl get pods` のように **`env` なしで代入を前置する形は説明用に認識するだけで、rush の実行構文に追加されたわけではありません**。`kubectl --kubeconfig other get pods` は環境変数の一覧に代えてその 1 ファイルだけを指定します。
 - 通常は `$KUBECONFIG`（`:` 区切り）、未設定か空なら `~/.kube/config` を読みます。最初の空でない `current-context` と、各 context 名の最初の定義全体を採用します。namespace が未指定か空なら `default` です。上書き時も context の定義が必要です。
 
@@ -78,7 +78,7 @@ Unix の Emacs 編集モードでは、行末に文字を追加したとき、�
 
 - 説明のためのファイルアクセスは任意の [kubeconfig の更新確認と読み込み](design.md)だけです。説明も Tab 補完もコマンドの起動、標準入力の読み取り、通信、ファイルへの書き込みは行いません。
 - 通常の字句解析は 4,096 バイト、単語と演算子は合計 96 個までで、区切りごとに 5 ミリ秒の制限を確認します。上限を超えると説明が `上限超過のため省略` に変わったり候補が出なかったりします。Kubernetes の照会には残り時間を使います。Tab による探索には別の制限時間があります。
-- 接続先と説明本文で 120 文字の枠を共有します。長すぎる接続先は名前の一部ではなく警告に置き換えます（本番なら `PROD` は残ります）。説明本文の省略時は末尾に `…（部分表示）` を付けます。
+- 接続先と説明本文は合わせて原則 120 文字までです。ただし、本番の接続先は枠を超えても折り返して最後まで表示します。入力中の指定で本番に切り替わった場合も `PROD` と接続先を赤色で示し、`NO_COLOR` のときは文字だけで示します。本番以外で長すぎる接続先は警告に置き換え、説明本文を省いた場合は `…（部分表示）` を付けます。
 - 現在の入力に対する説明はその場で作ります。kubeconfig の読み取りには専用のワーカーとキャッシュを使います。制限時間に端末の描画時間は含まれず、応答時間の保証ではありません。
 
 ## 動作を確認する

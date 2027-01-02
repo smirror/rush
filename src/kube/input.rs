@@ -44,12 +44,15 @@ enum Flag {
     Context,
     Namespace,
     File,
+    NonTarget,
 }
 
 #[derive(Default)]
 struct Stage {
     target: Overrides,
     relevant: bool,
+    kubectl: bool,
+    all_namespaces: bool,
     pending: Option<Flag>,
     env: bool,
     skip_operand: bool,
@@ -97,6 +100,7 @@ impl Stage {
                 Some("env") => self.env = true,
                 Some(app @ ("kubectl" | "helm" | "k9s")) => {
                     self.relevant = true;
+                    self.kubectl = app == "kubectl";
                     self.target.helm = app == "helm";
                     self.uncertain |= dynamic;
                 }
@@ -130,6 +134,24 @@ impl Stage {
             "--kube-context" if self.target.helm => Flag::Context,
             "-n" | "--namespace" => Flag::Namespace,
             "--kubeconfig" => Flag::File,
+            "-A" | "--all-namespaces" if self.kubectl => {
+                self.all_namespaces = match value.unwrap_or("true") {
+                    "1" | "t" | "T" | "true" | "True" | "TRUE" => true,
+                    "0" | "f" | "F" | "false" | "False" | "FALSE" => false,
+                    _ => return Err(()),
+                };
+                return Ok(());
+            }
+            "-o" | "--output" | "-l" | "--selector" | "-L" | "--label-columns"
+            | "--field-selector" | "--sort-by" | "-v" | "--v"
+                if self.kubectl =>
+            {
+                Flag::NonTarget
+            }
+            // Only value-taking shorthands own the entire attached suffix.
+            _ if self.kubectl && matches!(arg.get(..2), Some("-o" | "-l" | "-L" | "-v")) => {
+                return self.value(Flag::NonTarget, &arg[2..]);
+            }
             "-s" | "--server" | "--cluster" | "--kube-apiserver" | "--all-namespaces" | "-A"
             | "--context" | "--kube-context" => return Err(()),
             _ if arg.starts_with("-n") => return self.value(Flag::Namespace, &arg[2..]),
@@ -142,6 +164,7 @@ impl Stage {
                 "--namespace",
                 "--server",
                 "--cluster",
+                "--all-namespaces",
             ]
             .iter()
             .any(|prefix| flag.starts_with(*prefix)) =>
@@ -163,6 +186,12 @@ impl Stage {
             Flag::Context => &mut self.target.context,
             Flag::Namespace => &mut self.target.namespace,
             Flag::File => &mut self.target.file,
+            Flag::NonTarget => {
+                if value.is_empty() || value.starts_with('-') {
+                    return Err(());
+                }
+                return Ok(());
+            }
         };
         set(slot, value)
     }
@@ -205,6 +234,10 @@ pub(super) fn parse(
                     || line.len() > MAX_BYTES
                 {
                     return Some(Err(()));
+                }
+                // kubectl ignores -n when the final --all-namespaces value is true.
+                if stage.all_namespaces {
+                    stage.target.namespace = Some("all namespaces".into());
                 }
                 result = Some(Ok(stage.target));
             }
@@ -384,6 +417,54 @@ mod tests {
     }
 
     #[test]
+    fn kubectl_display_and_selector_options_preserve_context() {
+        for args in [
+            "-ojson",
+            "-o wide",
+            "-o=json",
+            "--output yaml",
+            "--output=json",
+            "-lapp=web -Lapp,env -v6",
+            "-l app=web -L env --sort-by=.metadata.name",
+            "--selector app=web --field-selector=status.phase=Running --label-columns env",
+            "-A=false",
+        ] {
+            let line = format!("kubectl --context prod-west get pods {args}");
+            assert_eq!(
+                preview(&line),
+                Some(Ok(Overrides {
+                    context: Some("prod-west".into()),
+                    ..Overrides::default()
+                })),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn kubectl_all_namespaces_overrides_namespace_in_either_order() {
+        for (args, namespace) in [
+            ("-A", "all namespaces"),
+            ("--all-namespaces -n apps", "all namespaces"),
+            ("-napps -A=true -ojson", "all namespaces"),
+            ("--all-namespaces=1", "all namespaces"),
+            ("-A -napps --all-namespaces=false", "apps"),
+            ("-A=0 -n apps", "apps"),
+        ] {
+            let line = format!("kubectl --context prod-west get pods {args}");
+            assert_eq!(
+                preview(&line),
+                Some(Ok(Overrides {
+                    context: Some("prod-west".into()),
+                    namespace: Some(namespace.into()),
+                    ..Overrides::default()
+                })),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_is_not_the_default_target() {
         for line in [
             "kubectl | helm",
@@ -410,6 +491,17 @@ mod tests {
             "kubectl -shttps://other",
             "kubectl --server=x",
             "kubectl -inother",
+            "kubectl -ojson -sother",
+            "kubectl -o -s other",
+            "kubectl --selector --context prod",
+            "kubectl -l",
+            "kubectl -Asother",
+            "kubectl -wsother",
+            "kubectl -A=maybe",
+            "kubectl --all-namespaces=",
+            "kubectl -A -na -nb",
+            "helm list -A",
+            "k9s -ojson",
             "kubectl --cont$flag dev",
             "helm --context dev",
             "kubectl --kube-context dev",

@@ -34,6 +34,7 @@ pub struct Live {
     path: Option<std::cell::OnceCell<String>>,
     home: Option<String>,
     kube: Option<crate::kube::View>,
+    kube_color: bool,
     aliases: Aliases,
     suggest: bool,
     color: bool,
@@ -49,6 +50,7 @@ impl Default for Live {
             path: None,
             home: None,
             kube: None,
+            kube_color: false,
             aliases: Aliases::default(),
             suggest: false,
             color: false,
@@ -179,17 +181,22 @@ impl Hinter for Live {
         };
         let mut remaining = MAX_CHARS;
         if let Some(target) = target {
-            // Don't show a truncated name as if it identified a different context.
-            let label = if target.text.chars().count() < MAX_CHARS {
+            // Production names are bounded by the reader, not the explanation
+            // budget. Allow wrapping rather than hiding the actual destination.
+            let label = if target.production || target.text.chars().count() < MAX_CHARS {
                 &target.text
-            } else if target.production {
-                "PROD（接続先名が長すぎます）"
             } else {
                 "接続先不明（名前が長すぎます）"
             };
-            hint.push_str(label);
+            if target.production && self.kube_color {
+                hint.push_str("\x1b[1;31m");
+                hint.push_str(label);
+                hint.push_str("\x1b[0m");
+            } else {
+                hint.push_str(label);
+            }
             hint.push(' ');
-            remaining -= label.chars().count() + 1;
+            remaining = remaining.saturating_sub(label.chars().count() + 1);
         }
         if start.elapsed() >= self.budget {
             hint.push_str(LIMIT);
@@ -405,6 +412,8 @@ impl Live {
         self.kube = (matches!(settings.prompt, crate::settings::Prompt::Starship)
             && settings.env.get("TERM").as_deref() != Some("dumb"))
         .then(|| crate::kube::View::new(settings));
+        // Match the header even when syntax highlighting is disabled.
+        self.kube_color = self.kube.is_some() && settings.env.get("NO_COLOR").is_none();
         self.color = settings.highlight
             && std::env::var_os("NO_COLOR").is_none()
             && std::env::var("TERM").as_deref() != Ok("dumb");
