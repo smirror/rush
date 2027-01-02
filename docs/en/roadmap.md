@@ -22,9 +22,7 @@ The proposed rule is to accept zero or one argument to `cd`. Extra arguments sho
 
 ### 2. Keep the working directory consistent across processes
 
-Even if `PWD` points to the correct directory at startup, after `cd a` the output of `/bin/pwd` differs from both `echo $env.PWD` and `printenv PWD`. The latter two still show the original directory. `jump` can produce the same discrepancy.
-
-After a successful change, update `PWD` for both rush and its child processes, and save the previous directory in `OLDPWD`. A failed change should leave both the directory and the visit history intact. We still need to decide how to handle symbolic links and explicit user overrides.
+**Implemented.** `cd` and `jump` now update `PWD` and `OLDPWD` for rush and its children using physical paths. See [Change directories](daily.md#change-directories).
 
 ### 3. Distinguish help requests from script paths
 

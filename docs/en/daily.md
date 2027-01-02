@@ -70,6 +70,12 @@ The first argument to `prompt` is the text to show after success, and the second
 
 `cd` goes home. `cd DIR` accepts exactly one directory. Quote names with spaces, as in `cd "my project"`.
 
+After a successful `cd` or `jump`, `$env.PWD` is the new directory and `$env.OLDPWD` is the directory you just left. Both are absolute paths with symbolic links resolved. Child processes see the same values, even if you previously used `export` or `unset` on either variable.
+
+A failed move leaves the directory, visit history and both variables unchanged. If rush cannot read a path or represent it as UTF-8, the move still succeeds and rush unsets only the affected variable.
+
+A successful `reload` resets these overrides like other settings; it does not move you.
+
 ## Complete names with Tab
 
 Type an unquoted prefix such as `cd sr` or `cat src/ma`, then press Tab. Matches include executables on PATH, aliases, directories, and files. For `cd`, only directories qualify. rush escapes spaces, `|`, and similar characters when inserting names.

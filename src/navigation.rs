@@ -1,4 +1,5 @@
 //! Prompt information is collected before readline, never in the editor.
+use crate::runtime::Environment;
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, poll},
@@ -18,10 +19,11 @@ use std::{
 pub struct Visits(VecDeque<PathBuf>);
 
 impl Visits {
-    pub fn change(&mut self, path: &Path) -> Result<(), String> {
+    pub fn change(&mut self, path: &Path, env: &mut Environment) -> Result<(), String> {
         let old = std::env::current_dir().ok();
         std::env::set_current_dir(path).map_err(|e| format!("cd: {path:?}: {e}"))?;
         let current = std::env::current_dir().ok();
+        env.update_directories(current.as_deref(), old.as_deref());
         self.0
             .retain(|p| Some(p) != current.as_ref() && Some(p) != old.as_ref());
         if let Some(previous) = old.filter(|p| Some(p) != current.as_ref()) {
@@ -36,7 +38,7 @@ impl Visits {
         }
         Ok(())
     }
-    pub fn jump(&mut self, query: &str) -> Result<(), String> {
+    pub fn jump(&mut self, query: &str, env: &mut Environment) -> Result<(), String> {
         let target = match query.parse::<usize>() {
             Ok(n) => self.0.get(n.wrapping_sub(1)),
             Err(_) if !query.is_empty() => {
@@ -46,7 +48,7 @@ impl Visits {
         }
         .cloned()
         .ok_or("jump: 履歴に該当するディレクトリがありません")?;
-        self.change(&target)
+        self.change(&target, env)
     }
 }
 

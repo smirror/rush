@@ -604,7 +604,7 @@ impl Shell {
                     .map(PathBuf::from)
                     .or_else(dirs::home_dir)
                     .ok_or("cd: HOME not set")?;
-                self.visits.change(&path)?;
+                self.visits.change(&path, &mut self.settings.env)?;
             }
             Action::PinFrom(name, field) => {
                 self.workspace.pin(name, language.vars.bytes(field)?)?;
@@ -620,7 +620,7 @@ impl Shell {
                 self.settings.reload(&path)?;
             }
             Action::Dirs => self.visits.show()?,
-            Action::Jump(query) => self.visits.jump(query)?,
+            Action::Jump(query) => self.visits.jump(query, &mut self.settings.env)?,
             Action::Exit(code) => {
                 let code = code.unwrap_or(self.status);
                 self.exit = Some(code);
