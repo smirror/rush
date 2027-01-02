@@ -47,8 +47,20 @@ enum Flag {
     NonTarget,
 }
 
+// Only the first program of a non-capture pipeline can be the pin
+// builtin. Its name operand is data; its inner program is dispatched anew.
+#[derive(Default)]
+enum Pin {
+    #[default]
+    Disabled,
+    Allowed,
+    Name,
+    Program,
+}
+
 #[derive(Default)]
 struct Stage {
+    pin: Pin,
     target: Overrides,
     relevant: bool,
     kubectl: bool,
@@ -81,6 +93,56 @@ impl Stage {
             return false;
         }
         true
+    }
+
+    fn dispatch(
+        &mut self,
+        arg: &str,
+        dynamic: bool,
+        aliases: &Aliases,
+        functions: &BTreeSet<String>,
+        budget: &mut usize,
+    ) -> Result<(), ()> {
+        if matches!(self.pin, Pin::Name) {
+            self.uncertain |= dynamic;
+            self.pin = Pin::Program;
+            return Ok(());
+        }
+        if self.relevant || self.ignore || self.env || assignment(arg).is_some() {
+            self.word(arg, dynamic);
+            return Ok(());
+        }
+        let decision = dispatch::resolve(arg, aliases, |name| functions.contains(name));
+        let (program, args) = match decision.replacement {
+            Some(words) => {
+                for token in words {
+                    *budget = budget.checked_sub(token.len() + 1).ok_or(())?;
+                }
+                (words[0].as_str(), &words[1..])
+            }
+            None => (arg, &[][..]),
+        };
+        if decision.target == dispatch::Target::Builtin
+            && program == "pin"
+            && matches!(self.pin, Pin::Allowed)
+        {
+            self.pin = Pin::Name;
+            // An alias may supply the name and even the inner command. The
+            // latter cannot wrap another pin, bounding dispatch to two levels.
+            for token in args {
+                self.dispatch(token, false, aliases, functions, budget)?;
+            }
+        } else if decision.target == dispatch::Target::External {
+            // Alias argv is already tokenized. Do not interpret it as source
+            // or expand the replacement program a second time.
+            self.word(program, dynamic);
+            for token in args {
+                self.word(token, false);
+            }
+        } else {
+            self.ignore = true;
+        }
+        Ok(())
     }
 
     fn word(&mut self, arg: &str, dynamic: bool) {
@@ -126,6 +188,22 @@ impl Stage {
         if !arg.starts_with('-') {
             return Ok(());
         }
+        // kubectl combines boolean shorthands (exec -it, -ti, get -Aw).
+        // Never skip an unknown suffix: it may carry a server or namespace.
+        if self.kubectl && !arg.starts_with("--") && arg.len() > 2 && arg.as_bytes()[2] != b'=' {
+            let flags = &arg[1..];
+            let tail = flags.trim_start_matches(['i', 't', 'w', 'A']);
+            if tail.len() < flags.len() {
+                self.all_namespaces |= flags[..flags.len() - tail.len()].contains('A');
+                if tail.is_empty() {
+                    return Ok(());
+                }
+                if tail.starts_with(['o', 'l', 'L', 'v', 'c', 'f']) {
+                    return self.option(&format!("-{tail}"), false);
+                }
+                return Err(());
+            }
+        }
         let (flag, value) = arg
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
@@ -134,7 +212,7 @@ impl Stage {
             "--kube-context" if self.target.helm => Flag::Context,
             "-n" | "--namespace" => Flag::Namespace,
             "--kubeconfig" => Flag::File,
-            "-A" | "--all-namespaces" if self.kubectl => {
+            "-A" | "--all-namespaces" => {
                 self.all_namespaces = match value.unwrap_or("true") {
                     "1" | "t" | "T" | "true" | "True" | "TRUE" => true,
                     "0" | "f" | "F" | "false" | "False" | "FALSE" => false,
@@ -142,18 +220,26 @@ impl Stage {
                 };
                 return Ok(());
             }
-            "-o" | "--output" | "-l" | "--selector" | "-L" | "--label-columns"
-            | "--field-selector" | "--sort-by" | "-v" | "--v"
+            "-o" | "--output" | "-l" | "--selector" | "-f" | "--filename" | "--values"
+                if self.kubectl || self.target.helm =>
+            {
+                Flag::NonTarget
+            }
+            "-L" | "--label-columns" | "--field-selector" | "--sort-by" | "-v" | "--v" | "-c"
+            | "--container"
                 if self.kubectl =>
             {
                 Flag::NonTarget
             }
             // Only value-taking shorthands own the entire attached suffix.
-            _ if self.kubectl && matches!(arg.get(..2), Some("-o" | "-l" | "-L" | "-v")) => {
+            _ if (self.kubectl && matches!(arg.get(..2), Some("-L" | "-v" | "-c")))
+                || ((self.kubectl || self.target.helm)
+                    && matches!(arg.get(..2), Some("-o" | "-l" | "-f"))) =>
+            {
                 return self.value(Flag::NonTarget, &arg[2..]);
             }
-            "-s" | "--server" | "--cluster" | "--kube-apiserver" | "--all-namespaces" | "-A"
-            | "--context" | "--kube-context" => return Err(()),
+            "-s" | "--server" | "--cluster" | "--kube-apiserver" | "--context"
+            | "--kube-context" => return Err(()),
             _ if arg.starts_with("-n") => return self.value(Flag::Namespace, &arg[2..]),
             // A cluster can hide -s, -A or -n. Do not guess option arities.
             _ if !flag.starts_with("--") && flag.len() > 2 => return Err(()),
@@ -203,11 +289,16 @@ pub(super) fn parse(
     functions: &BTreeSet<String>,
 ) -> Option<Result<Overrides, ()>> {
     let prefix = &line[..line.floor_char_boundary(MAX_BYTES.min(line.len()))];
-    let mut input = prefix.chars().peekable();
+    let (command, capture) =
+        crate::language::editing_command_with(prefix, &|name| functions.contains(name))?;
+    let mut input = command.chars().peekable();
     let mut alias_budget = MAX_BYTES;
     let mut preceding = false;
     let mut result = None;
-    let mut stage = Stage::default();
+    let mut stage = Stage {
+        pin: if capture { Pin::Disabled } else { Pin::Allowed },
+        ..Stage::default()
+    };
     let mut redirect = false;
     loop {
         let ch = input.peek().copied();
@@ -235,7 +326,7 @@ pub(super) fn parse(
                 {
                     return Some(Err(()));
                 }
-                // kubectl ignores -n when the final --all-namespaces value is true.
+                // Do not display the configured namespace for a cluster-wide request.
                 if stage.all_namespaces {
                     stage.target.namespace = Some("all namespaces".into());
                 }
@@ -264,32 +355,14 @@ pub(super) fn parse(
         {
             return Some(Err(()));
         }
-        if !stage.relevant && !stage.ignore && !stage.env && assignment(arg).is_none() {
-            let decision = dispatch::resolve(arg, aliases, |name| functions.contains(name));
-            if decision.target != dispatch::Target::External {
-                stage.ignore = true;
-                continue;
-            }
-            if let Some(words) = decision.replacement {
-                // Alias argv is already tokenized. Never lex it as shell source.
-                for token in words {
-                    let Some(left) = alias_budget.checked_sub(token.len() + 1) else {
-                        return Some(Err(()));
-                    };
-                    alias_budget = left;
-                    stage.word(token, false);
-                    if stage.ignore {
-                        break;
-                    }
-                }
-                continue;
-            }
+        let dynamic = word.is_value()
+            || (!word.literal && (arg.starts_with("...$") || arg.contains(['*', '?'])));
+        if stage
+            .dispatch(arg, dynamic, aliases, functions, &mut alias_budget)
+            .is_err()
+        {
+            return Some(Err(()));
         }
-        stage.word(
-            arg,
-            word.is_value()
-                || (!word.literal && (arg.starts_with("...$") || arg.contains(['*', '?']))),
-        );
     }
 }
 
@@ -465,6 +538,121 @@ mod tests {
     }
 
     #[test]
+    fn capture_and_pin_dispatch_preserve_target_and_reject_conflicts() {
+        let command = "kubectl --context prod-west get pods";
+        let expected = preview(command);
+        assert_eq!(
+            expected
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .context
+                .as_deref(),
+            Some("prod-west")
+        );
+        for (prefix, suffix) in [
+            ("pin pods ", ""),
+            ("let pods = ", ""),
+            ("let pods = spawn ", ""),
+            ("let pods = (", ")"),
+            ("try: ", ""),
+            ("if ", " {"),
+            ("for x in stream lines ", " {"),
+            ("for x in (", ") {"),
+        ] {
+            for extra in ["", " -ojson", " --context dev", " -s other", " --context"] {
+                let line = format!("{prefix}{command}{extra}{suffix}");
+                assert_eq!(
+                    preview(&line),
+                    preview(&format!("{command}{extra}")),
+                    "{line}"
+                );
+            }
+        }
+        let aliases = Aliases::from([
+            ("save".into(), vec!["pin".into(), "pods".into()]),
+            (
+                "getpods".into(),
+                vec![
+                    "pin".into(),
+                    "pods".into(),
+                    "k".into(),
+                    "get".into(),
+                    "pods".into(),
+                ],
+            ),
+            (
+                "k".into(),
+                vec!["kubectl".into(), "--context".into(), "prod-west".into()],
+            ),
+        ]);
+        for line in [
+            "getpods",
+            "save k get pods",
+            "let x = k get pods",
+            "pin pods k get pods",
+        ] {
+            assert_eq!(parse(line, &aliases, &BTreeSet::new()), expected, "{line}");
+            assert_eq!(
+                parse(line, &aliases, &BTreeSet::from(["k".into()])),
+                None,
+                "{line}"
+            );
+        }
+        for line in [
+            "echo pin pods kubectl",
+            "pin pods echo kubectl",
+            "let a = 'kubectl'",
+            "cat | pin pods kubectl",
+            "let x = pin pods kubectl",
+        ] {
+            assert_eq!(preview(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn clustered_flags_and_namespace_scope_follow_the_cli() {
+        for (tool, flag) in [
+            ("helm", "--kube-context"),
+            ("kubectl", "--context"),
+            ("k9s", "--context"),
+        ] {
+            let base = format!("{tool} {flag} prod-west");
+            for opts in ["-A", "--all-namespaces", "-A=true"] {
+                let line = format!("{base} list {opts}");
+                assert_eq!(
+                    preview(&line),
+                    Some(Ok(Overrides {
+                        context: Some("prod-west".into()),
+                        namespace: Some("all namespaces".into()),
+                        helm: tool == "helm",
+                        ..Overrides::default()
+                    })),
+                    "{line}"
+                );
+            }
+            assert_eq!(preview(&format!("{base} list -A=false")), preview(&base));
+            assert_eq!(
+                preview(&format!("{base} list -A {flag} dev")),
+                Some(Err(()))
+            );
+        }
+        let base = "kubectl --context prod-west";
+        for flags in ["-it", "-ti", "-i -t", "-itc app", "-itcapp"] {
+            let line = format!("{base} exec {flags} pod -- sh --context dev");
+            assert_eq!(preview(&line), preview(base), "{line}");
+        }
+        for flags in ["-itsother", "-itnprod", "-i$opts", "-it --server other"] {
+            assert_eq!(
+                preview(&format!("{base} exec {flags} pod")),
+                Some(Err(())),
+                "{flags}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_is_not_the_default_target() {
         for line in [
             "kubectl | helm",
@@ -500,7 +688,7 @@ mod tests {
             "kubectl -A=maybe",
             "kubectl --all-namespaces=",
             "kubectl -A -na -nb",
-            "helm list -A",
+            "helm list -A=maybe",
             "k9s -ojson",
             "kubectl --cont$flag dev",
             "helm --context dev",

@@ -47,6 +47,7 @@ rush は別名を展開してから、短いオプションを左から 1 文字
 
 [組み込みの `prompt starship`](daily.md) で `kubectl`、`helm`、`k9s` を入力すると、`kubeshow auto` でも `[未実行] k8s dev (default)` などが出ます。対話時の入力支援が有効な 1 行入力だけが対象です。起動時に `RUSH_NO_PREVIEW` を設定した場合、`TERM=dumb`、継続行、複数行入力、既定・固定プロンプトでは接続先の説明は出ません。`NO_COLOR` だけでは無効になりません。
 
+- `pin pods kubectl --context prod-west get pods` や `let pods = kubectl --context prod-west get pods` では、結果を保存するコマンドの接続先を表示します。`kubectl --context prod-west exec -it pod -- sh` では `--` より後の引数を接続先の指定とみなしません。`helm --kube-context prod-west list -A` は全 namespace が対象です。
 - `kubectl --context prod-west -n billing get pods` は、ガイドの設定なら現在の context が `dev` でも `PROD west (billing)` と表示できます。`-ojson` を付けても接続先は変わりません。`kubectl --context prod-west get pods -A` は全 namespace が対象なので `PROD west (all namespaces)` と表示します。`alias k='kubectl --context prod-west'` のようなコマンドの別名も反映します。namespace は `--namespace` または `-n`、Helm の context は `--context` ではなく `--kube-context` で指定します。Helm のオプションはセッションの `HELM_KUBECONTEXT`、`HELM_NAMESPACE` より優先します。
 - 1 回の実行だけ環境変数を変えるには `env KUBECONFIG=other kubectl get pods` を使います。`KUBECONFIG=other kubectl get pods` のように **`env` なしで代入を前置する形は説明用に認識するだけで、rush の実行構文に追加されたわけではありません**。`kubectl --kubeconfig other get pods` は環境変数の一覧に代えてその 1 ファイルだけを指定します。
 - 通常は `$KUBECONFIG`（`:` 区切り）、未設定か空なら `~/.kube/config` を読みます。最初の空でない `current-context` と、各 context 名の最初の定義全体を採用します。namespace が未指定か空なら `default` です。上書き時も context の定義が必要です。
