@@ -54,8 +54,14 @@ impl Visits {
 
 // Explicit opt-in only. Do not use the shell's configurable PATH, user Git
 // configuration, prompts, network protocols, optional index writes or hooks.
-fn git(args: &[&str]) -> Option<(i32, Vec<u8>)> {
-    let child = Command::new("/usr/bin/git")
+fn git(cwd: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
+    git_in(cwd, None, args)
+}
+
+fn git_in(cwd: &Path, metadata: Option<&Path>, args: &[&str]) -> Option<(i32, Vec<u8>)> {
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .current_dir(cwd)
         .env_clear()
         .envs([
             ("PATH", "/usr/bin:/bin"),
@@ -73,7 +79,11 @@ fn git(args: &[&str]) -> Option<(i32, Vec<u8>)> {
             "-c",
             "core.hooksPath=/dev/null",
         ])
-        .args(args)
+        .args(args);
+    if let Some(dir) = metadata {
+        command.env("GIT_DIR", dir).env("GIT_WORK_TREE", cwd);
+    }
+    let child = command
         .process_group(0)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -101,6 +111,7 @@ fn drain(child: &mut Child, deadline: Instant) -> Option<(i32, Vec<u8>)> {
     let mut stdout = child.stdout.take()?;
     let mut prefix = Vec::with_capacity(PREFIX_LIMIT);
     let mut chunk = [0; 16384];
+    let mut remaining_bytes = 8usize * 1024 * 1024;
     loop {
         let remaining = deadline.checked_duration_since(Instant::now())?;
         let mut fds = [PollFd::new(stdout.as_fd(), PollFlags::POLLIN)];
@@ -111,7 +122,10 @@ fn drain(child: &mut Child, deadline: Instant) -> Option<(i32, Vec<u8>)> {
         }
         match stdout.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => prefix.extend_from_slice(&chunk[..n.min(PREFIX_LIMIT - prefix.len())]),
+            Ok(n) => {
+                remaining_bytes = remaining_bytes.checked_sub(n)?;
+                prefix.extend_from_slice(&chunk[..n.min(PREFIX_LIMIT - prefix.len())]);
+            }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return None,
         }
@@ -126,35 +140,55 @@ fn drain(child: &mut Child, deadline: Instant) -> Option<(i32, Vec<u8>)> {
     }
 }
 
-pub fn git_label() -> Option<String> {
+fn status(cwd: &Path, metadata: Option<&Path>) -> Option<Vec<u8>> {
     // Avoid invoking external clean/process filters during the worktree scan.
-    if git(&[
-        "config",
-        "--includes",
-        "--get-regexp",
-        r"^filter\..*\.(clean|process)$",
-    ])?
+    if git(
+        cwd,
+        &[
+            "config",
+            "--includes",
+            "--get-regexp",
+            r"^filter\..*\.(clean|process)$",
+        ],
+    )?
     .0 != 1
     {
         return None;
     }
-    let (status, output) = git(&[
+    let mut args = vec![
         "status",
         "--porcelain=v2",
         "--branch",
         "--untracked-files=normal",
         "--ignore-submodules=all",
-        "--no-renames",
-    ])?;
-    if status != 0 {
-        return None;
+    ];
+    if let Some(dir) = metadata {
+        // Transfer only a normalized boolean. Never copy project config,
+        // includes, filters, commands, or text supplied by the repository.
+        match git(cwd, &["config", "--type=bool", "--get", "core.fileMode"])? {
+            (0, value) if value == b"false\n" => {
+                std::fs::write(dir.join("config"), b"[core]\nfileMode = false\n").ok()?;
+            }
+            (0, value) if value == b"true\n" => (),
+            (1, _) => (),
+            _ => return None,
+        }
+        args.extend(["--show-stash", "--find-renames"]);
+    } else {
+        args.push("--no-renames");
     }
+    let (status, output) = git_in(cwd, metadata, &args)?;
+    (status == 0).then_some(output)
+}
+
+pub fn git_label() -> Option<String> {
+    let output = status(Path::new("."), None)?;
     let mut branch = None;
     let mut dirty = false;
     for line in output.split(|b| *b == b'\n') {
         if let Some(name) = line.strip_prefix(b"# branch.head ") {
             let name = std::str::from_utf8(name).ok()?;
-            if !name.chars().any(char::is_control) {
+            if !name.chars().any(unsafe_char) {
                 branch = Some(name.chars().take(48).collect::<String>());
             }
         } else if !line.is_empty() && !line.starts_with(b"# ") {
@@ -168,9 +202,163 @@ pub fn git_label() -> Option<String> {
     Some(format!("[{}{}] ", branch?, if dirty { "*" } else { "" }))
 }
 
+pub(crate) fn unsafe_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+pub struct GitInfo {
+    pub root: Option<PathBuf>,
+    pub branch: String,
+    pub marks: String,
+}
+
+pub fn git_info(cwd: &Path) -> Option<GitInfo> {
+    use std::os::unix::fs::symlink;
+
+    // Never scan the worktree under a configuration that could have changed
+    // since the filter check. Only expose Git data, not config, commondir or
+    // hooks, to status. Use absolute paths even in linked worktrees.
+    let (0, paths) = git(
+        cwd,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    )?
+    else {
+        return None;
+    };
+    if paths.len() >= PREFIX_LIMIT {
+        return None;
+    }
+    let mut paths = std::str::from_utf8(&paths).ok()?.lines().map(Path::new);
+    let (root, local, common) = (paths.next()?, paths.next()?, paths.next()?);
+    if paths.next().is_some()
+        || !root.is_absolute()
+        || !cwd.starts_with(root)
+        || !local.is_absolute()
+        || !common.is_absolute()
+    {
+        return None;
+    }
+    let temp = std::env::temp_dir().canonicalize().ok()?;
+    if temp.starts_with(root) {
+        return None;
+    }
+    let metadata = tempfile::Builder::new()
+        .prefix("rush-git-")
+        .tempdir_in(temp)
+        .ok()?;
+    // Git interprets a HEAD symlink as a symbolic ref, not a file alias.
+    let head = crate::prompt::read(&local.join("HEAD"), 4096)?;
+    std::fs::write(metadata.path().join("HEAD"), head).ok()?;
+    for name in ["index", "objects", "refs", "packed-refs", "logs", "info"] {
+        let source = if name == "index" { local } else { common };
+        symlink(source.join(name), metadata.path().join(name)).ok()?;
+    }
+    let output = status(root, Some(metadata.path()))?;
+    let (branch, mut marks) = parse_status(&output)?;
+    // Upstream configuration stays in the real repo. This query reads the
+    // commit graph only; it does not inspect or convert worktree contents.
+    if let Some((0, bytes)) = git(
+        cwd,
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+    ) && let Ok(line) = std::str::from_utf8(&bytes)
+        && let Some((ahead, behind)) = line.trim().split_once('\t')
+    {
+        marks.push_str(divergence(ahead, behind));
+    }
+    Some(GitInfo {
+        root: Some(root.to_owned()),
+        branch,
+        marks,
+    })
+}
+
+fn divergence(ahead: &str, behind: &str) -> &'static str {
+    match (ahead.parse::<u64>(), behind.parse::<u64>()) {
+        (Ok(0), Ok(0)) => "",
+        (Ok(0), Ok(_)) => "⇣",
+        (Ok(_), Ok(0)) => "⇡",
+        (Ok(_), Ok(_)) => "⇕",
+        _ => "",
+    }
+}
+
+// A full prefix may end just before the first modified file, even if the
+// last retained line is complete. Never present partial state as clean.
+fn parse_status(output: &[u8]) -> Option<(String, String)> {
+    if output.len() >= PREFIX_LIMIT || !output.ends_with(b"\n") {
+        return None;
+    }
+    let mut branch = None;
+    let mut flags = [false; 7];
+    let mut upstream = "";
+    for line in output.split(|b| *b == b'\n') {
+        if let Some(name) = line.strip_prefix(b"# branch.head ") {
+            let name = std::str::from_utf8(name).ok()?;
+            if name.is_empty() || name.chars().any(unsafe_char) {
+                return None;
+            }
+            branch = Some(name.to_owned());
+        } else if let Some(counts) = line.strip_prefix(b"# branch.ab +") {
+            let (ahead, behind) = std::str::from_utf8(counts).ok()?.split_once(" -")?;
+            upstream = divergence(ahead, behind);
+        } else if line.starts_with(b"# stash ") {
+            flags[6] = true;
+        } else {
+            match line {
+                [b'1' | b'2', b' ', x, y, b' ', ..] => {
+                    flags[0] |= matches!(y, b'M' | b'T');
+                    flags[2] |= *x != b'.';
+                    flags[3] |= *x == b'D' || *y == b'D';
+                    flags[4] |= *x == b'R' || *y == b'R';
+                }
+                [b'?', b' ', ..] => flags[1] = true,
+                [b'u', b' ', ..] => flags[5] = true,
+                _ => (),
+            }
+        }
+    }
+    let mut marks: String = "!?+✘»=$"
+        .chars()
+        .zip(flags)
+        .filter_map(|(mark, set)| set.then_some(mark))
+        .collect();
+    marks.push_str(upstream);
+    Some((branch?, marks))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_git_porcelain_only_uses_complete_records() {
+        let data = b"# branch.head feature/one\n# branch.ab +3 -1\n# stash 2\n1 .M rest\n? file\n2 R. rest\n1 .D rest\nu UU rest\n? another\n";
+        assert_eq!(
+            parse_status(data),
+            Some(("feature/one".into(), "!?+✘»=$⇕".into()))
+        );
+        assert!(parse_status(b"# branch.head main\n# branch.ab +1 -0\n1 .M").is_none());
+        let mut full = b"# branch.head main\n# branch.upstream ".to_vec();
+        full.resize(PREFIX_LIMIT - 1, b'x');
+        full.push(b'\n');
+        assert!(parse_status(&full).is_none());
+        assert_eq!(
+            parse_status(b"# branch.head main\n# branch.ab +1 -0\n"),
+            Some(("main".into(), "⇡".into()))
+        );
+        assert_eq!(
+            parse_status(b"# branch.head main\n# branch.ab +0 -2\n"),
+            Some(("main".into(), "⇣".into()))
+        );
+        assert!(parse_status(b"# branch.head topic").is_none());
+        assert!(parse_status(b"# branch.head bad\x1b[2J\n").is_none());
+    }
 
     #[test]
     fn git_output_is_bounded_and_timeout_discards_partial_results() {

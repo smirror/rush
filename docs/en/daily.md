@@ -66,6 +66,21 @@ When the cursor is at the end of the line and you have typed at least 2 bytes, r
 
 The first argument to `prompt` is the text to show after success, and the second is the text to show after failure. Each is limited to 120 bytes and cannot contain control characters. Use `prompt reset` to restore the defaults.
 
+### Put the working directory above the input line
+
+Run `prompt starship` interactively or add it to `~/.rushrc`. Add `gitprompt on` only if you want Git information. No external Starship installation is needed.
+
+```text
+demo on  main [!?] is 📦 v0.2.0 via 🦀 v1.101.0 took 3s
+✦2 ❯
+```
+
+The first line shows the location, Git branch and status (`!` for changes, `?` for untracked files), package and Rust versions, and the previous command's duration if it took at least two seconds. On the second line, `✦2` means two unfinished jobs. `❯` is green on success and red on failure. With `NO_COLOR`, failure is shown as `! ❯`.
+
+The prompt never runs project commands or `rustc`. It displays a literal package version from the current directory's `Cargo.toml` and an installed rustup toolchain only when its selection can be verified. It omits items when space is limited, a probe times out or information is missing or ambiguous. `gitprompt off` skips Git probes.
+
+Use `prompt reset` to restore the default or specify a fixed prompt to leave this style. The Git setting stays independent. Use `reload` after editing the settings file.
+
 ## Change directories
 
 `cd` goes home. `cd DIR` accepts exactly one directory. Quote names with spaces, as in `cd "my project"`.

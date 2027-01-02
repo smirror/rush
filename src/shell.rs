@@ -5,7 +5,7 @@ use crate::{
     navigation::{Visits, git_label},
     parser::{self, Command, Gate, Pipeline},
     runtime::{self, Capture, Job, Mode, State},
-    settings::{self, Settings},
+    settings::{self, Prompt, Settings},
     timeline::Destination,
     workspace::Workspace,
 };
@@ -118,6 +118,7 @@ pub struct Shell {
     timeline: crate::timeline::Timeline,
     workspace: Workspace,
     status: i32,
+    elapsed: std::time::Duration,
     exit: Option<i32>,
 }
 
@@ -167,6 +168,7 @@ impl Shell {
             timeline: Default::default(),
             workspace: Workspace::default(),
             status: 0,
+            elapsed: std::time::Duration::ZERO,
             exit: None,
         }
     }
@@ -257,7 +259,11 @@ impl Shell {
     }
 
     fn evaluate(&mut self, language: &mut Language, source: &str) {
+        let started = self.interactive.then(std::time::Instant::now);
         let result = language.eval(source, self);
+        if let Some(start) = started {
+            self.elapsed = start.elapsed();
+        }
         self.status = if self.interrupted() {
             128 + Signal::SIGINT as i32
         } else {
@@ -299,21 +305,8 @@ impl Shell {
         let mut source = String::new();
         let mut depth: usize = 0;
         let mut git = None;
+        let mut snapshot = None;
         while self.exit.is_none() && !self.script_interrupted() {
-            let prompt = match (interactive, self.status) {
-                (false, _) => "",
-                _ if depth > 0 => "... ",
-                (true, 0) => self
-                    .settings
-                    .prompts
-                    .as_ref()
-                    .map_or("rush 🙂 %> ", |p| p.0.as_str()),
-                (true, _) => self
-                    .settings
-                    .prompts
-                    .as_ref()
-                    .map_or("rush 💀 %> ", |p| p.1.as_str()),
-            };
             if interactive {
                 INTERRUPTED.store(false, Ordering::Relaxed);
             }
@@ -333,12 +326,39 @@ impl Shell {
                 );
             }
             let decorated;
-            let prompt = if interactive && depth == 0 && self.settings.git_prompt {
-                let label = git.get_or_insert_with(|| git_label().unwrap_or_default());
-                decorated = format!("{label}{prompt}");
-                decorated.as_str()
+            let prompt = if !interactive {
+                ""
+            } else if depth > 0 {
+                "... "
+            } else if matches!(self.settings.prompt, Prompt::Starship) {
+                let info = snapshot
+                    .get_or_insert_with(|| crate::prompt::Snapshot::collect(&self.settings));
+                let jobs = self
+                    .jobs
+                    .values()
+                    .filter(|(job, _)| !matches!(job.state(), State::Done(_)))
+                    .count();
+                let columns = rl.dimensions().map_or(80, |(cols, _)| cols);
+                let (header, input) = info.render(columns, self.elapsed, jobs, self.status == 0);
+                // Only the editable line belongs to rustyline. Redraws (including
+                // after a resize) must not repeat the blank line or the header.
+                writeln!(io::stdout(), "\n{header}")?;
+                decorated = input;
+                &decorated
             } else {
-                prompt
+                let prompt = match (&self.settings.prompt, self.status) {
+                    (Prompt::Fixed(ok, _), 0) => ok.as_str(),
+                    (Prompt::Fixed(_, fail), _) => fail.as_str(),
+                    (_, 0) => "rush 🙂 %> ",
+                    _ => "rush 💀 %> ",
+                };
+                if self.settings.git_prompt {
+                    let label = git.get_or_insert_with(|| git_label().unwrap_or_default());
+                    decorated = format!("{label}{prompt}");
+                    &decorated
+                } else {
+                    prompt
+                }
             };
             let line = match rl.readline(prompt) {
                 Ok(line) if line.trim().is_empty() => continue,
@@ -371,6 +391,7 @@ impl Shell {
                     rl.add_history_entry(entry)?;
                 }
                 self.evaluate(language, &source);
+                snapshot = None;
                 // Piped input is incremental, but a failed try: ends the script,
                 // not just the line or block that happened to contain it.
                 if !interactive && language.failed.is_some() {
