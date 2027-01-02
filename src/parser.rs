@@ -69,11 +69,13 @@ impl Pipeline<Word> {
         files: bool,
         expand: impl FnMut(String) -> Result<String, String>,
     ) -> Result<Pipeline, String> {
-        self.resolve_with(files, expand, |name| Ok(vec![format!("...${name}")]))
+        self.resolve_parts(None, files, expand, |name| Ok(vec![format!("...${name}")]))
     }
 
-    pub fn resolve_with(
+    // Command execution supplies HOME so ordinary arguments may name it with `~`.
+    pub(crate) fn resolve_parts(
         self,
+        home: Option<&dyn Fn() -> Option<String>>,
         files: bool,
         mut expand: impl FnMut(String) -> Result<String, String>,
         spread: impl Fn(&str) -> Result<Vec<String>, String>,
@@ -89,7 +91,7 @@ impl Pipeline<Word> {
                 && matches!(&cmd.args[..], [_, flag] if !flag.literal && flag.value=="--clipboard");
             let session_request = !cmd.program.literal
                 && cmd.program.value == "session"
-                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']) && !path.value.starts_with("...$"))));
+                && matches!(&cmd.args[..], [verb,path] if !verb.literal && matches!(verb.value.as_str(),"save"|"restore") && !home_prefix(&path.source) && (path.literal || (!path.value.contains(['*','?']) && !path.value.starts_with(['@','$']) && !path.value.starts_with("...$"))));
             let program = cmd.program.resolve(&mut expand)?;
             if program.is_empty() {
                 return Err("コマンド名が空です".into());
@@ -98,6 +100,10 @@ impl Pipeline<Word> {
             let mut first_list = None;
             let mut values = Vec::new();
             for arg in cmd.args {
+                let root = match home {
+                    Some(home) if home_prefix(&arg.source) => Some(home_directory(home())?),
+                    _ => None,
+                };
                 if !arg.literal && arg.value.starts_with("...$") {
                     // Already values: no second pass through glob, pin or variable expansion.
                     first_list.get_or_insert(args.len());
@@ -108,7 +114,20 @@ impl Pipeline<Word> {
                     && !arg.value.starts_with(['$', '@'])
                 {
                     first_list.get_or_insert(args.len());
-                    expand_files(&arg.value, &mut args)?;
+                    let start = args.len();
+                    expand_files(root.as_deref(), &arg.value, &mut args)?;
+                    if root.is_some() {
+                        values.extend(start..args.len());
+                    }
+                } else if let Some(root) = root {
+                    // HOME is data: post-dispatch guards must not let it name a command.
+                    values.push(args.len());
+                    let suffix = &arg.value[1..];
+                    args.push(if suffix.is_empty() {
+                        root
+                    } else {
+                        format!("{}{suffix}", root.trim_end_matches('/'))
+                    });
                 } else {
                     if arg.is_value() {
                         values.push(args.len());
@@ -153,8 +172,34 @@ impl Pipeline<Word> {
     }
 }
 
+// Check the source, not the cooked value: only a bare leading `~` or `~/` names HOME.
+// Quoting or escaping either prefix character keeps it literal.
+pub(crate) fn home_prefix(source: &str) -> bool {
+    source == "~" || source.starts_with("~/")
+}
+
+// Validate HOME only when an argument of a command about to run needs it.
+fn home_directory(home: Option<String>) -> Result<String, String> {
+    let home = home
+        .filter(|home| !home.is_empty())
+        .ok_or("~: HOME が未設定または空です")?;
+    if !std::path::Path::new(&home).is_dir() {
+        return Err(format!(
+            "~: HOME が実在するディレクトリではありません: {home:?}"
+        ));
+    }
+    if home.starts_with('/') {
+        return Ok(home);
+    }
+    std::path::absolute(&home)
+        .map_err(|e| format!("~: HOME を解決できません: {e}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "~: HOME の解決先が UTF-8 ではありません".into())
+}
+
 // 確定後の未引用引数だけが対象。変数の値や固定結果をパターンとして再解釈しない。
-fn expand_files(pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
+fn expand_files(root: Option<&str>, pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
     if pattern.contains("**") {
         return Err("再帰 glob (**) は未対応です".into());
     }
@@ -163,10 +208,12 @@ fn expand_files(pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
         require_literal_separator: true,
         require_literal_leading_dot: true,
     };
-    let base = PathBuf::from(if pattern.starts_with('/') { "/" } else { "" });
+    // A HOME root is a literal path: only the written suffix is a pattern.
+    let base = PathBuf::from(root.unwrap_or(if pattern.starts_with('/') { "/" } else { "" }));
     let parts = pattern
         .split('/')
         .filter(|s| !s.is_empty())
+        .skip(usize::from(root.is_some()))
         .map(glob::Pattern::new)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;

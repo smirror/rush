@@ -299,7 +299,10 @@ pub fn candidates(
             let path = format!("{base}{s}");
             // Preserve the operand even if the following editor text is a
             // redirect: bare `2` next to `>` or `>>` selects stderr.
-            if !command && (path.starts_with('-') || path == "2") {
+            // A completed filename `~` must stay a filename, not become HOME.
+            if !command
+                && (path.starts_with('-') || path == "2" || crate::parser::home_prefix(&path))
+            {
                 escape(&format!("./{path}"))
             } else {
                 escape(&path)

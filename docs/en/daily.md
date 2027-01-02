@@ -74,6 +74,14 @@ When you submit a line such as `ls *.rs src/*.rs`, rush expands `*` and `?` in u
 
 No matches, more than 4,096 matches, and recursive `**` are errors. rush does not expand `'*.rs'`, `\*.rs`, variable values, or redirection targets. It skips searches in conditional branches that do not run.
 
+## Refer to your home directory with `~`
+
+An unquoted `~` or `~/…` written directly as a command argument expands to `HOME` just before that command runs. `HOME` must point to an existing directory. A relative path is resolved against the working directory at expansion time. In `~/new.txt`, `new.txt` does not need to exist yet.
+
+If `HOME` is unset, empty, missing on disk, or not a directory, rush reports an error and does not launch the command. Commands that do not run are not checked.
+
+rush does not expand `'~'`, `\~`, values from variables or `argv`, or `~user`. These rules apply to command arguments. Setting values in `~/.rushrc` remain literal.
+
 ## Troubleshoot command failures
 
 - Command not found (exit code 127): check the name and PATH. If `la` is undefined, rush also shows an example alias.
