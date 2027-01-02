@@ -1,4 +1,6 @@
-use std::{fmt, iter::Peekable, str::Chars};
+pub use crate::word::Word;
+use crate::word::delimiter;
+use std::{fmt, iter::Peekable, path::PathBuf, str::Chars};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Redirect<T = String> {
@@ -21,6 +23,9 @@ pub struct Command<T = String> {
     // First argv position supplied by a list, before any wrapper consumes it.
     // Even a list of length one must not become an executable name.
     pub first_list: Option<usize>,
+    // argv positions that came from a variable or a pin. A wrapper such as
+    // `pin NAME COMMAND` must not take its command from them.
+    pub values: Vec<usize>,
     // 展開後の argv だけではファイル名と明示操作を区別できない。
     pub literal_alias: bool,
     pub clipboard_request: bool,
@@ -44,11 +49,17 @@ pub struct Pipeline<T = String> {
     pub background: bool,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Word {
-    value: String,
-    pub source: String,
-    literal: bool,
+impl Word {
+    fn resolve(
+        self,
+        expand: &mut impl FnMut(String) -> Result<String, String>,
+    ) -> Result<String, String> {
+        if self.literal {
+            Ok(self.value)
+        } else {
+            expand(self.value)
+        }
+    }
 }
 
 // 構文は行全体を先に検証し、値の展開は短絡判定を通過した段だけで行う。
@@ -73,35 +84,34 @@ impl Pipeline<Word> {
         spread: impl Fn(&str) -> Result<Vec<String>, String>,
         home: impl Fn() -> Option<String>,
     ) -> Result<Pipeline, String> {
-        // Inspect the source prefix before expanding values. Quoting the tail
-        // of ~/... is allowed, while quoting or escaping the tilde protects it.
-        let home_path = |w: &Word, pattern: bool| -> Result<Option<String>, String> {
+        // Inspect the source prefix, never expanded data. Quoting the tail of
+        // ~/... is allowed, while quoting or escaping the tilde protects it.
+        let home_dir = |w: &Word| -> Result<Option<String>, String> {
             if !files || !(w.source == "~" || w.source.starts_with("~/")) {
                 return Ok(None);
             }
-            let mut path = home()
-                .filter(|s| s.starts_with('/'))
-                .ok_or("~: HOME に絶対パスを設定してください")?;
-            if pattern {
-                // Metacharacters in HOME are data, even in ~/*.txt.
-                path = glob::Pattern::escape(&path);
-            }
+            let dir = home()
+                .filter(|dir| std::path::Path::new(dir).is_dir())
+                .ok_or("~: HOME には存在するディレクトリを設定してください")?;
+            // An absolute path keeps a relative HOME from looking like an option.
+            std::path::absolute(dir)
+                .map_err(|e| format!("~: HOME を解決できません: {e}"))?
+                .into_os_string()
+                .into_string()
+                .map(Some)
+                .map_err(|_| "~: HOME の絶対パスが UTF-8 ではありません".into())
+        };
+        let mut resolve = |w: Word| -> Result<String, String> {
+            let Some(mut path) = home_dir(&w)? else {
+                return w.resolve(&mut expand);
+            };
             if let Some(tail) = w.value.strip_prefix("~/") {
                 if !path.ends_with('/') {
                     path.push('/');
                 }
                 path.push_str(tail);
             }
-            Ok(Some(path))
-        };
-        let mut resolve = |w: Word| {
-            if let Some(path) = home_path(&w, false)? {
-                Ok(path)
-            } else if w.literal {
-                Ok(w.value)
-            } else {
-                expand(w.value)
-            }
+            Ok(path)
         };
         let mut commands = Vec::with_capacity(self.commands.len());
         for cmd in self.commands {
@@ -121,6 +131,7 @@ impl Pipeline<Word> {
             }
             let mut args = Vec::new();
             let mut first_list = None;
+            let mut values = Vec::new();
             for arg in cmd.args {
                 if !arg.literal && arg.value.starts_with("...$") {
                     // Already values: no second pass through glob, pin or variable expansion.
@@ -132,9 +143,17 @@ impl Pipeline<Word> {
                     && !arg.value.starts_with(['$', '@'])
                 {
                     first_list.get_or_insert(args.len());
-                    let pattern = home_path(&arg, true)?.unwrap_or(arg.value);
-                    expand_files(&pattern, &mut args)?;
+                    let dir = home_dir(&arg)?;
+                    // HOME is passed as the starting directory, not as a pattern.
+                    let pattern = match dir {
+                        Some(_) => &arg.value[2..],
+                        None => &arg.value,
+                    };
+                    expand_files(dir.as_deref(), pattern, &mut args)?;
                 } else {
+                    if arg.is_value() {
+                        values.push(args.len());
+                    }
                     args.push(resolve(arg)?);
                 }
             }
@@ -157,6 +176,7 @@ impl Pipeline<Word> {
             commands.push(Command {
                 invocation: cmd.invocation,
                 first_list,
+                values,
                 literal_alias,
                 bytes: cmd.bytes,
                 clipboard_request,
@@ -175,7 +195,7 @@ impl Pipeline<Word> {
 }
 
 // 確定後の未引用引数だけが対象。変数の値や固定結果をパターンとして再解釈しない。
-fn expand_files(pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
+fn expand_files(home: Option<&str>, pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
     if pattern.contains("**") {
         return Err("再帰 glob (**) は未対応です".into());
     }
@@ -184,24 +204,62 @@ fn expand_files(pattern: &str, args: &mut Vec<String>) -> Result<(), String> {
         require_literal_separator: true,
         require_literal_leading_dot: true,
     };
+    let root = if pattern.starts_with('/') { "/" } else { "" };
+    let base = PathBuf::from(home.unwrap_or(root));
+    let parts = pattern
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(glob::Pattern::new)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let before = args.len();
-    for result in glob::glob_with(pattern, options).map_err(|e| e.to_string())? {
-        let path = result.map_err(|e| e.to_string())?;
+    // glob_with synthesizes . and .., even in intermediate directories. Match
+    // real directory entries instead; only literal components may select a parent.
+    let mut pending = vec![(base, parts.as_slice())];
+    while let Some((mut path, rest)) = pending.pop() {
+        if let Some((part, tail)) = rest.split_first() {
+            if !part.as_str().contains(['*', '?', '[']) {
+                path.push(part.as_str());
+                pending.push((path, tail));
+                continue;
+            }
+            let dir = if path.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                &path
+            };
+            if !dir.is_dir() {
+                continue;
+            }
+            let start = pending.len();
+            for entry in std::fs::read_dir(dir).map_err(|e| format!("glob: {dir:?}: {e}"))? {
+                let name = entry.map_err(|e| e.to_string())?.file_name();
+                if let Some(name) = name.to_str()
+                    && (!name.starts_with('.') || part.as_str().starts_with('.'))
+                    && part.matches_with(name, options)
+                {
+                    pending.push((path.join(name), tail));
+                }
+            }
+            pending[start..].sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            continue;
+        }
+        if path.symlink_metadata().is_err() || (pattern.ends_with('/') && !path.is_dir()) {
+            continue;
+        }
         if args.len() - before >= 4096 {
             return Err("glob の一致数は 4096 件までです".into());
         }
-        let path = path
-            .into_os_string()
-            .into_string()
-            .map_err(|_| "glob: UTF-8 以外の名前です")?;
-        args.push(if pattern.starts_with("./") && !path.starts_with("./") {
-            format!("./{path}")
-        } else {
-            path
-        });
+        args.push(
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| "glob: UTF-8 以外の名前です")?,
+        );
     }
     if args.len() == before {
-        return Err(format!("glob: 一致するファイルがありません: {pattern:?}"));
+        let prefix = if home.is_some() { "~/" } else { "" };
+        let shown = format!("{prefix}{pattern}");
+        return Err(format!("glob: 一致するファイルがありません: {shown:?}"));
     }
     Ok(())
 }
@@ -226,53 +284,9 @@ fn skip_space(input: &mut Input) {
     while input.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
 }
 
-fn delimiter(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '|' | '&' | '>' | '<' | ';' | '\n' | '\r')
-}
-
 /// 隣接する引用部分も一つの引数。展開結果を構文として再解釈しない。
 fn word(input: &mut Input, atom: bool) -> Result<Word, ParseError> {
-    let mut source = String::new();
-    let mut value = String::new();
-    let mut quote = None;
-    let mut literal = false;
-    while let Some(&ch) = input.peek() {
-        if quote.is_none() && delimiter(ch) {
-            break;
-        }
-        input.next();
-        source.push(ch);
-        match (quote, ch) {
-            (None, '\'' | '"') => {
-                quote = Some(ch);
-                literal = true;
-            }
-            (Some(q), c) if q == c => quote = None,
-            // Typed function arguments are bound from `source` by Variables::atom.
-            // A backslash inside either quote is data, including the last byte.
-            (Some('"'), '\\') if atom => value.push(ch),
-            (None, '\\') | (Some('"'), '\\') => {
-                literal = true;
-                let next = input
-                    .next()
-                    .ok_or(ParseError::Incomplete("エスケープする文字が必要です"))?;
-                source.push(next);
-                if quote.is_some() && !matches!(next, '"' | '\\') {
-                    value.push('\\');
-                }
-                value.push(next);
-            }
-            _ => value.push(ch),
-        }
-    }
-    if quote.is_some() {
-        return Err(ParseError::Incomplete("引用符が閉じていません"));
-    }
-    Ok(Word {
-        source,
-        value,
-        literal,
-    })
+    crate::word::scan(input, atom, delimiter).map_err(ParseError::Incomplete)
 }
 
 fn redirect(input: &mut Input, stderr: bool) -> Result<Redirect<Word>, ParseError> {
@@ -429,6 +443,9 @@ pub fn parse_with(
                     if !arg.literal && arg.value.starts_with("...$") {
                         return Err(Invalid("配列展開は引数専用です"));
                     }
+                    if arg.is_value() {
+                        return Err(Invalid(crate::word::VALUE_AS_COMMAND));
+                    }
                     command.program = arg;
                 } else {
                     command.args.push(arg);
@@ -475,6 +492,21 @@ mod tests {
         assert_eq!(plans[1].commands[0].args, [">"]);
         assert_eq!(plans[2].gate, Gate::Failure);
         assert_eq!(plans[2].commands[0].redirects.len(), 1);
+    }
+    #[test]
+    fn ordinary_redirects_preserve_the_preceding_word() {
+        for (line, ordinary) in [
+            ("echo x o>out", "echo x o >out"),
+            ("echo x | cat o>>'a b' 2>&1", "echo x | cat o >>'a b' 2>&1"),
+            ("echo>out", "echo >out"),
+            ("echo foo>>out", "echo foo >>out"),
+            (r"echo \o>out", "echo o >out"),
+            ("echo >o>out", "echo >o >out"),
+        ] {
+            assert_eq!(plan(line).unwrap(), plan(ordinary).unwrap(), "{line}");
+        }
+        let plans = plan(r#"echo 'o>out' "o>>log" o\>file"#).unwrap();
+        assert_eq!(plans[0].commands[0].args, ["o>out", "o>>log", "o>file"]);
     }
     #[test]
     fn incomplete_input_never_returns_a_partial_pipeline() {

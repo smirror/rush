@@ -1,5 +1,6 @@
 //! A display-only PNG contact sheet. Keep original pins byte-for-byte intact.
 use super::{MAX_INLINE, Workspace, columns, png_size};
+use crate::helper::outln;
 use png::{BitDepth, ColorType, Transformations};
 const W: usize = 240;
 const H: usize = 120;
@@ -24,9 +25,9 @@ impl Workspace {
                     .filter(|n| (25..=200).contains(n))
                     .ok_or(USAGE)?;
                 let (data, w, h) = image(name)?;
-                println!("{name}: PNG {w}x{h} {pct}%");
-                if !super::draw(data, w, h, pct) {
-                    println!("[text only] {} bytes", data.len());
+                outln!("{name}: PNG {w}x{h} {pct}%")?;
+                if !super::draw(data, w, h, pct)? {
+                    outln!("[text only] {} bytes", data.len())?;
                 }
             }
             [flag, left, right] if flag == "--side" => {
@@ -34,11 +35,11 @@ impl Workspace {
                 let (b, bw, bh) = image(right)?;
                 let caption = format!("{left}: {aw}x{ah} | {right}: {bw}x{bh}");
                 if columns() < 36 || !super::supports_images() {
-                    println!(
+                    outln!(
                         "L: {left}  {} bytes\nPNG {aw}x{ah}\nR: {right}  {} bytes\nPNG {bw}x{bh}\n[text only]",
                         a.len(),
                         b.len()
-                    );
+                    )?;
                 } else {
                     let mut pixels = vec![0u8; 2 * W * H * 4];
                     tile(a, &mut pixels, 0)?;
@@ -55,9 +56,9 @@ impl Workspace {
                             .write_image_data(&pixels)
                             .map_err(|_| INVALID)?;
                     }
-                    println!("PNG {caption}");
-                    if !super::draw(&sheet, (W * 2) as u32, H as u32, 200) {
-                        println!("[text only]");
+                    outln!("PNG {caption}")?;
+                    if !super::draw(&sheet, (W * 2) as u32, H as u32, 200)? {
+                        outln!("[text only]")?;
                     }
                 }
             }

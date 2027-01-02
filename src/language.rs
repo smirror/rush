@@ -1,7 +1,15 @@
 //! 行単位の言語。コマンド自体の解析と実行は Host に任せる。
+#[path = "expression.rs"]
+mod expression;
+use expression::{Comparison, Expression, calculation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum RecordMode {
@@ -18,6 +26,15 @@ pub trait Records {
 }
 
 pub trait Host {
+    // Inspect literal stage names without resolving arguments or opening files.
+    fn visit_programs(
+        &self,
+        line: &str,
+        _known: &dyn Fn(&str) -> bool,
+        visit: &mut dyn FnMut(&str),
+    ) {
+        visit(word(line).0);
+    }
     // Only the host's command grammar can distinguish one foreground
     // pipeline from a command list (including quoted control operators).
     fn single_pipeline(&self, _line: &str, _vars: &Variables) -> bool {
@@ -27,7 +44,7 @@ pub trait Host {
         Err("逐次入力は未対応です".into())
     }
     fn finish_stream(&mut self, _id: u64, _code: i32) {}
-    fn run(&mut self, line: &str, vars: &Variables) -> Result<i32, String>;
+    fn run(&mut self, line: &str, language: &mut Language) -> Result<Outcome, String>;
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String>;
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String>;
     fn exiting(&self) -> bool;
@@ -133,12 +150,12 @@ impl Value {
 // belonging to that exact status. A later statement supersedes both. Only
 // the try: boundary that actually stops evaluation prints the diagnostic.
 #[derive(Default)]
-struct Outcome {
-    code: i32,
+pub struct Outcome {
+    pub(crate) code: i32,
     diagnostic: Vec<u8>,
 }
 impl Outcome {
-    fn status(code: i32) -> Self {
+    pub(crate) fn status(code: i32) -> Self {
         Self {
             code,
             ..Self::default()
@@ -266,10 +283,11 @@ impl Variables {
     }
 }
 
-// Match parser::delimiter: Unicode whitespace is data, not shell syntax.
+// Match word::delimiter: Unicode whitespace is data, not shell syntax.
 const SPACE: [char; 2] = [' ', '\t'];
 fn word(s: &str) -> (&str, &str) {
-    // 式の文字列リテラルでは、囲んだ空白も一つの値に含める。
+    // Typed atoms treat backslashes literally, even before the closing quote.
+    // Command conditions use the pipeline lexer instead (see below).
     let start = match s.chars().next() {
         Some(q @ ('\'' | '"')) => s[1..].find(q).map_or(s.len(), |i| i + 2),
         _ => 0,
@@ -380,8 +398,9 @@ pub(crate) fn editing_command_with<'a>(
             rhs.trim_start_matches(SPACE)
         }
         "if" => {
-            let (_, tail) = word(header);
-            if matches!(word(tail).0, "==" | "!=") {
+            if !matches!(Comparison::parse(header), Ok(None))
+                || each_command(header, function, Scan::Preview, &mut |_| Ok(())).is_err()
+            {
                 return None;
             }
             return Some((header, false));
@@ -406,7 +425,7 @@ pub(crate) fn editing_command_with<'a>(
     match head {
         "spawn" => return Some((args, true)),
         "await" | "cancel" | "++" => return None,
-        _ if is_atom(expr, head, args) => return None,
+        _ if is_atom(expr, head, args) || calculation(head, args) => return None,
         _ => (),
     }
     let command = if let Some(inner) = expr.strip_prefix('(') {
@@ -423,7 +442,7 @@ pub(crate) fn editing_job(line: &str) -> Option<&'static str> {
     let (head, rest) = word(line.trim_start_matches(SPACE));
     let op = match head {
         "let" => word(rest.split_once('=')?.1.trim_start_matches(SPACE)).0,
-        "if" if matches!(word(word(rest).1).0, "==" | "!=") => return None,
+        "if" if !matches!(Comparison::parse(rest), Ok(None)) => return None,
         "try:" | "if" => word(rest).0,
         other => other,
     };
@@ -445,7 +464,8 @@ struct Function {
 #[derive(Serialize, Deserialize)]
 enum Statement {
     Let(String, String),
-    If(String, Block, Block),
+    Calculate(String, Expression),
+    If(Condition, Block, Block),
     For(String, String, Block),
     Stream(String, RecordMode, String, Block),
     Define(String, Arc<Function>),
@@ -466,6 +486,390 @@ fn trim_command(s: &str) -> &str {
     } else {
         end
     }
+}
+
+#[derive(Serialize, Deserialize)]
+enum Condition {
+    Compare(Comparison),
+    Command(String),
+}
+
+impl Condition {
+    fn parse(header: &str) -> Result<Self, String> {
+        if header.starts_with('(') {
+            return Err(
+                "if の先頭にコマンド式は使えません。let で値を保存してから比較してください".into(),
+            );
+        }
+        Ok(match Comparison::parse(header)? {
+            Some(test) => Self::Compare(test),
+            None => Self::Command(header.into()),
+        })
+    }
+}
+
+// Recognize numeric *syntax* here, not just values the integer evaluator can
+// represent. A decimal point, exponent, separator or radix prefix must not
+// turn a comparison into a command. Names like 7z and ./1.5 remain commands.
+fn looks_numeric(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return false;
+    }
+    let compact;
+    let number = if unsigned.contains('_') {
+        compact = unsigned.replace('_', "");
+        compact.as_str()
+    } else {
+        unsigned
+    };
+    let radix = match number.as_bytes() {
+        [b'0', b'x' | b'X', ..] => 16,
+        [b'0', b'o' | b'O', ..] => 8,
+        [b'0', b'b' | b'B', ..] => 2,
+        _ => return number.parse::<f64>().is_ok(),
+    };
+    number.len() > 2 && number[2..].chars().all(|c| c.is_digit(radix))
+}
+
+// Do not fall through from a value comparison to command execution. A
+// command redirect can touch a file even if the executable does not exist.
+// Check every stage: unlike a single expression, `true && $n > 0` is invalid.
+fn condition_command<'a>(
+    header: &'a str,
+    bound: &dyn Fn(&str) -> bool,
+    function: &dyn Fn(&str) -> bool,
+) -> Result<Cow<'a, str>, String> {
+    each_command(header, function, Scan::Condition(bound), &mut |stage| {
+        validate_stage(stage, bound)
+    })
+}
+
+// Reject `$cmd arg` before running any statement. Other syntax errors keep
+// their diagnostics from the pipeline parser, which also enforces this rule.
+fn validate_programs(line: &str, function: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let mut found = false;
+    let _ = each_command(line, function, Scan::Command, &mut |stage| {
+        let word = crate::word::scan(&mut stage.chars().peekable(), false, crate::word::delimiter)?;
+        found |= word.is_value();
+        Ok(())
+    });
+    if found {
+        return Err(crate::word::VALUE_AS_COMMAND.into());
+    }
+    Ok(())
+}
+
+enum Scan<'a> {
+    Command,
+    Condition(&'a dyn Fn(&str) -> bool),
+    Preview,
+}
+
+// Visit the source from each command position. The walk follows
+// parser::parse_with, including typed function arguments, so operators inside
+// quotes never start a new command.
+fn each_command<'a>(
+    line: &'a str,
+    function: &dyn Fn(&str) -> bool,
+    context: Scan<'_>,
+    visit: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<Cow<'a, str>, String> {
+    use crate::word::{delimiter, redirect_prefix, scan};
+    let mut command = Cow::Borrowed(line);
+    let condition = !matches!(context, Scan::Command);
+    let bound: &dyn Fn(&str) -> bool = match context {
+        Scan::Condition(bound) => bound,
+        _ => &|_| false,
+    };
+    let mut explicit_program = false;
+    let mut prefix = expression::StagePrefix::default();
+    let mut offset = 0;
+    let mut head = true;
+    let mut atom = false;
+    while let Some(ch) = line[offset..].chars().next() {
+        let rest = &line[offset..];
+        if let Some(op) = redirect_prefix(rest, condition) {
+            if head {
+                return Err("if の比較やコマンドの左側がありません".into());
+            }
+            if condition && op == ">" {
+                return Err(
+                    "if の > は比較専用です。出力をファイルに転送するには o> を使ってください"
+                        .into(),
+                );
+            }
+            // A valid comparison has already consumed the entire header.
+            // Never let an unmatched comparison fall back to file I/O, even
+            // for explicit executables or commands in a later pipeline stage.
+            if condition && matches!(op, "<" | "2>") {
+                return Err("if の条件では < と 2> は転送に使えません。比較は条件全体に書いてください。入力にはパイプ、標準エラーの追記には 2>> を使えます".into());
+            }
+            // Only a condition header gives `o` special meaning. Lower the
+            // operator, not quoted text or path words, to ordinary shell syntax.
+            if matches!(context, Scan::Condition(_)) && op.starts_with('o') {
+                command.to_mut().replace_range(offset..offset + 1, " ");
+            }
+            offset += op.len();
+            if op == "2>&1" {
+                // Do not insert a boundary in an invalid merge such as 2>&1o>out.
+                if line[offset..].chars().next().is_some_and(|c| !delimiter(c)) {
+                    return Err("標準エラーの複製は 2>&1 のみです".into());
+                }
+            } else {
+                // A path is one ordinary word, not another redirect prefix.
+                let path = line[offset..].trim_start_matches(SPACE);
+                if matches!(context, Scan::Preview) && path.is_empty() {
+                    break;
+                }
+                let word = scan(&mut path.chars().peekable(), false, delimiter)?;
+                if word.source.is_empty() {
+                    return Err("転送先が必要です".into());
+                }
+                let after = path[word.source.len()..].trim_start_matches(SPACE);
+                if condition
+                    && op == "o>"
+                    && !explicit_program
+                    && !word.literal
+                    && prefix.stdout_conflicts(&word.source, after, bound)
+                {
+                    return Err("比較とファイル転送を区別できません。比較は $n + o > 0、転送は '+' o> '0' のように書いてください".into());
+                }
+                offset = line.len() - path.len() + word.source.len();
+            }
+            continue;
+        }
+        if delimiter(ch) {
+            if matches!(ch, '|' | '&') {
+                head = true;
+            }
+            offset += ch.len_utf8();
+            continue;
+        }
+        if head {
+            visit(rest)?;
+        }
+        let word = scan(&mut rest.chars().peekable(), atom && !head, delimiter)?;
+        if condition {
+            if head {
+                prefix = expression::StagePrefix::start(rest);
+            }
+            prefix.word(&word.source, bound)?;
+            if head {
+                // A name like 7-zip cannot denote a variable, even if a
+                // following flag looks numeric. Don't exempt `1+2<0`.
+                explicit_program = word.literal
+                    || word.source.starts_with('/')
+                    || word.source.starts_with("./")
+                    || word.source.starts_with("../")
+                    || (word.source.starts_with(|c: char| c.is_ascii_digit())
+                        && prefix.is_plain_head());
+            }
+        }
+        if head {
+            atom = function(&word.source);
+            head = false;
+        }
+        offset += word.source.len();
+    }
+    Ok(command)
+}
+
+// Characters outside quotes and escapes, using the rules of word::scan.
+fn unquoted(s: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut quote = None;
+    let mut chars = s.char_indices();
+    std::iter::from_fn(move || {
+        while let Some((i, c)) = chars.next() {
+            match (quote, c) {
+                (None, '\'' | '"') => quote = Some(c),
+                (Some(q), c) if q == c => quote = None,
+                (None | Some('"'), '\\') => {
+                    chars.next();
+                }
+                (None, _) => return Some((i, c)),
+                _ => (),
+            }
+        }
+        None
+    })
+}
+
+// Calls, indexing and substitutions: len(n), n[0], `cmd`, [[. An explicit
+// path such as ./(tool) has a slash first, and quoted brackets are only text.
+fn looks_called(s: &str) -> bool {
+    if unquoted(s).last().is_some_and(|(_, c)| c == '(') {
+        return true;
+    }
+    s != "["
+        && unquoted(s)
+            .find(|(_, c)| matches!(c, '/' | '(' | ')' | '[' | ']' | '`'))
+            .is_some_and(|(_, c)| c != '/')
+}
+
+// Numbers, visible variables, pins and calls. n.x is a field of n, but
+// n.d/run.sh is a path.
+fn known_value(s: &str, bound: &dyn Fn(&str) -> bool) -> bool {
+    let root = match s.split_once('.') {
+        Some((root, _)) if !s.contains('/') => root,
+        _ => s,
+    };
+    looks_numeric(s)
+        || s.starts_with(['$', '@'])
+        || root == "argv"
+        || bound(root)
+        || looks_called(s)
+}
+
+// Expressions were parsed before visiting command stages. Never split a
+// program name on arithmetic characters: `1-typo` is one word.
+fn validate_stage(text: &str, bound: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let first = crate::word::scan(&mut text.chars().peekable(), false, |ch| {
+        crate::word::delimiter(ch) || ch == '='
+    })?;
+    let (mut head, tail) = text.split_at(first.source.len());
+    let next = tail.trim_start_matches(SPACE);
+    let mut equality = next.starts_with("==") || next.starts_with("!=");
+    if tail.starts_with('=') && head.ends_with('!') {
+        // In `n!=0` the scan stopped at '='. The '!' belongs to the operator.
+        head = &head[..head.len() - 1];
+        equality = true;
+    }
+    let literal = !unquoted(head).any(|(_, c)| c == '/') && is_atom(head, head, "");
+    if head.is_empty()
+        || head == "not"
+        || head.starts_with(['!', '+', '-', '*', '%', '^'])
+        || known_value(head.trim_end_matches('!'), bound)
+        || (equality && identifier(head).is_ok())
+        || (literal
+            && (equality
+                || next.starts_with('=')
+                || (next.starts_with('<') && !next.starts_with("<<<"))))
+    {
+        return Err("値をコマンドとして実行できません。比較・計算の演算子の前後に空白を入れてください。同名のコマンドは ./ などのパスで指定してください".into());
+    }
+    Ok(())
+}
+
+// Functions see their callers' locals, even across nested calls and pipeline
+// stages. Without running commands, conservatively include every binding that
+// can enter a function's dynamic scope. Explicit paths remain unambiguous.
+fn collect_bindings<'a>(block: &'a Block, names: &mut HashSet<&'a str>) {
+    for (_, stmt) in block {
+        match stmt {
+            Statement::Let(name, _) | Statement::Calculate(name, _) => {
+                names.insert(name);
+            }
+            Statement::For(name, _, body) | Statement::Stream(name, _, _, body) => {
+                names.insert(name);
+                collect_bindings(body, names);
+            }
+            Statement::If(_, yes, no) => {
+                collect_bindings(yes, names);
+                collect_bindings(no, names);
+            }
+            Statement::Define(_, f) => {
+                names.extend(f.params.iter().map(String::as_str));
+                collect_bindings(&f.body, names);
+            }
+            _ => (),
+        }
+    }
+}
+
+fn validate_expression(expr: &str, function: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let (head, args) = word(expr);
+    match head {
+        "spawn" => validate_programs(args, function),
+        "await" | "cancel" | "++" => Ok(()),
+        _ if is_atom(expr, head, args) => Ok(()),
+        // Leave a malformed capture to the evaluator.
+        _ => capture_parts(expr, function)
+            .map_or(Ok(()), |(cmd, _)| validate_programs(cmd, function)),
+    }
+}
+
+fn validate_conditions(
+    block: &Block,
+    outer: &dyn Fn(&str) -> bool,
+    callers: &HashSet<&str>,
+    known: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    let mut bindings = HashSet::new();
+    // As in check(): a body can call later definitions, a statement cannot.
+    let mut definitions = HashMap::new();
+    for (line, stmt) in block {
+        if let Statement::Define(name, _) = stmt {
+            definitions.entry(name.as_str()).or_insert(*line);
+        }
+    }
+    let in_body = |name: &str| definitions.contains_key(name) || known(name);
+    for (line, stmt) in block {
+        let bound = |key: &str| bindings.contains(key) || outer(key);
+        let function = |name: &str| definitions.get(name).is_some_and(|n| n < line) || known(name);
+        match stmt {
+            Statement::Calculate(name, expr) => {
+                expr.validate_names(&bound)
+                    .map_err(|e| format!("{line} 行目: {e}"))?;
+                bindings.insert(name.as_str());
+            }
+            Statement::Let(name, expr) => {
+                validate_expression(expr, &function).map_err(|e| format!("{line} 行目: {e}"))?;
+                bindings.insert(name.as_str());
+            }
+            Statement::Command(cmd) | Statement::Try(cmd) => {
+                validate_programs(cmd, &function).map_err(|e| format!("{line} 行目: {e}"))?;
+            }
+            Statement::If(test, yes, no) => {
+                match test {
+                    Condition::Compare(expr) => expr.validate(&bound),
+                    Condition::Command(header) => {
+                        condition_command(header, &bound, &function).map(|_| ())
+                    }
+                }
+                .map_err(|e| format!("{line} 行目: {e}"))?;
+                validate_conditions(yes, &bound, callers, &function)?;
+                validate_conditions(no, &bound, callers, &function)?;
+            }
+            Statement::For(name, _, body) | Statement::Stream(name, _, _, body) => {
+                match stmt {
+                    Statement::For(_, expr, _) if expr.starts_with('(') => {
+                        validate_expression(expr, &function)
+                    }
+                    Statement::Stream(_, _, cmd, _) => validate_programs(cmd, &function),
+                    _ => Ok(()),
+                }
+                .map_err(|e| format!("{line} 行目: {e}"))?;
+                validate_conditions(body, &|key| key == name || bound(key), callers, &function)?;
+            }
+            Statement::Define(_, f) => validate_conditions(
+                &f.body,
+                &|key| callers.contains(key) || outer(key),
+                callers,
+                &in_body,
+            )?,
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+fn program(
+    source: &str,
+    offset: usize,
+    known: &dyn Fn(&str) -> bool,
+    function: &dyn Fn(&str) -> bool,
+) -> Result<Block, String> {
+    let (body, _) = parse(&mut (offset..).zip(source.lines()), 0, false, false)?;
+    let mut callers = HashSet::new();
+    if body
+        .iter()
+        .any(|(_, stmt)| matches!(stmt, Statement::Define(..)))
+    {
+        collect_bindings(&body, &mut callers);
+    }
+    validate_conditions(&body, known, &callers, function)?;
+    Ok(body)
 }
 
 // 実行前にブロック全体を組み立てる。戻り値の bool は `} else {` での終了。
@@ -528,10 +932,17 @@ fn parse<'a>(
                 if expr.trim_matches(SPACE).is_empty() {
                     return Err(error());
                 }
-                Statement::Let(
-                    checked_name(name.trim_matches(SPACE))?,
-                    trim_command(expr).into(),
-                )
+                let name = checked_name(name.trim_matches(SPACE))?;
+                let expr = trim_command(expr);
+                let (head, args) = word(expr);
+                if calculation(head, args) {
+                    Statement::Calculate(
+                        name,
+                        Expression::parse(expr, true).map_err(|e| format!("{n} 行目: {e}"))?,
+                    )
+                } else {
+                    Statement::Let(name, expr.into())
+                }
             }
             "if" | "for" | "fn" => {
                 let header = rest
@@ -549,7 +960,9 @@ fn parse<'a>(
                         } else {
                             vec![]
                         };
-                        Statement::If(header.into(), inner, other)
+                        let test =
+                            Condition::parse(header).map_err(|e| format!("{n} 行目: {e}"))?;
+                        Statement::If(test, inner, other)
                     }
                     "for" => {
                         let (keyword, expr) = word(args);
@@ -708,14 +1121,10 @@ pub fn check(
                     command(line, pipeline, &function)
                 }
                 Statement::Let(_, expr) => expression(expr, pipeline, &function),
-                Statement::If(test, _, _) => {
-                    let (left, rest) = word(test);
-                    let (op, right) = word(rest);
-                    if matches!(op, "==" | "!=") {
-                        atom(left).and_then(|_| atom(right))
-                    } else {
-                        command(test, pipeline, &function)
-                    }
+                Statement::Calculate(..) | Statement::If(Condition::Compare(_), _, _) => Ok(()),
+                Statement::If(Condition::Command(test), _, _) => {
+                    condition_command(test, &|_| false, &function)
+                        .and_then(|cmd| command(&cmd, pipeline, &function))
                 }
                 Statement::Stream(_, _, cmd, _) => pipeline(cmd, true, &function),
                 Statement::For(_, expr, _) if expr.starts_with('(') => {
@@ -742,7 +1151,7 @@ pub fn check(
     if let Some(i) = source.lines().position(|s| s.contains('\0')) {
         return Err(format!("{} 行目: NUL 文字は使えません", i + offset + 1));
     }
-    let (body, _) = parse(&mut (offset..).zip(source.lines()), 0, false, false)?;
+    let body = program(source, offset, &|_| false, known)?;
     walk(&body, pipeline, known)
 }
 
@@ -762,7 +1171,7 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn invoke(self, host: &mut impl Host) -> Result<i32, String> {
+    pub fn invoke(self, host: &mut impl Host) -> Result<(i32, bool), String> {
         let f = self
             .vars
             .functions
@@ -773,7 +1182,8 @@ impl Call {
             vars: self.vars,
             ..Language::default()
         };
-        language.execute(&f.body, host).map(|s| s.code)
+        let result = language.execute(&f.body, host)?;
+        Ok((result.code, language.failed.is_some()))
     }
 }
 
@@ -802,8 +1212,8 @@ fn composed(args: &str) -> bool {
 
 #[derive(Default)]
 pub struct Language {
-    vars: Variables,
-    failed: Option<i32>,
+    pub(crate) vars: Variables,
+    pub(crate) failed: Option<i32>,
     returning: bool,
 }
 
@@ -833,10 +1243,109 @@ impl Language {
             .insert("argv".into(), Value::Data(args.into()));
     }
 
+    // A previous REPL input can leave a function whose command condition is
+    // now ambiguous. Check reachable bodies before *any* statement, including
+    // redirects on the call itself. Do not block unrelated input or redefinition.
+    fn preflight_calls(&self, body: &Block, host: &impl Host) -> Result<(), String> {
+        if self.vars.functions.is_empty() {
+            return Ok(());
+        }
+        let mut definitions = HashMap::new();
+        let mut names = HashSet::new();
+        collect_bindings(body, &mut names);
+        let mut seen = HashSet::new();
+        let mut reached = Vec::new();
+        let mut pending: Vec<_> = body.iter().rev().collect();
+        while let Some((_, stmt)) = pending.pop() {
+            let lookup = |name: &str| {
+                definitions
+                    .get_key_value(name)
+                    .map(|(&key, &f)| (key, f))
+                    .or_else(|| {
+                        self.vars
+                            .functions
+                            .get_key_value(name)
+                            .map(|(key, f)| (key.as_str(), f.as_ref()))
+                    })
+            };
+            let known = |name: &str| lookup(name).is_some();
+            let line = match stmt {
+                Statement::Define(name, f) => {
+                    definitions.insert(name.as_str(), f.as_ref());
+                    seen.clear(); // an existing wrapper may now call a different function
+                    continue;
+                }
+                Statement::If(test, yes, no) => {
+                    pending.extend(yes.iter().chain(no).rev());
+                    let Condition::Command(line) = test else {
+                        continue;
+                    };
+                    line.as_str()
+                }
+                Statement::Stream(_, _, cmd, inner) => {
+                    pending.extend(inner.iter().rev());
+                    cmd.as_str()
+                }
+                Statement::For(_, expr, _) | Statement::Let(_, expr) => {
+                    if let Statement::For(_, _, inner) = stmt {
+                        pending.extend(inner.iter().rev());
+                        if !expr.starts_with('(') {
+                            continue;
+                        }
+                    }
+                    let (head, args) = word(expr);
+                    match head {
+                        "spawn" => args,
+                        "await" | "cancel" | "++" => continue,
+                        _ if is_atom(expr, head, args) => continue,
+                        _ => {
+                            // A malformed capture cannot call a function. Leave its
+                            // diagnostic to the evaluator, with the source line.
+                            let Ok((cmd, _)) = capture_parts(expr, &known) else {
+                                continue;
+                            };
+                            cmd
+                        }
+                    }
+                }
+                Statement::Command(line) | Statement::Try(line) => line.as_str(),
+                Statement::Calculate(..) | Statement::Return(_) => continue,
+            };
+            let mut enqueue = |name: &str| {
+                if let Some((key, f)) = lookup(name)
+                    && seen.insert(key)
+                {
+                    names.extend(f.params.iter().map(String::as_str));
+                    collect_bindings(&f.body, &mut names);
+                    reached.push(f);
+                    pending.extend(f.body.iter().rev());
+                }
+            };
+            let (first, args) = word(line.trim_matches(SPACE));
+            if known(first) && !composed(args) {
+                enqueue(first);
+            } else {
+                host.visit_programs(line, &known, &mut enqueue);
+            }
+        }
+        let bound = |key: &str| names.contains(key) || self.vars.globals.contains_key(key);
+        let function = |name: &str| definitions.contains_key(name) || self.vars.has_function(name);
+        for f in reached {
+            validate_conditions(&f.body, &bound, &names, &function)?;
+        }
+        Ok(())
+    }
+
     pub fn eval(&mut self, source: &str, host: &mut impl Host) -> Result<i32, String> {
         self.failed = None;
         self.returning = false;
-        let (body, _) = parse(&mut source.lines().enumerate(), 0, false, false)?;
+        let body = program(
+            source,
+            0,
+            &|name| self.vars.globals.contains_key(name),
+            &|name| self.vars.has_function(name),
+        )?;
+        self.preflight_calls(&body, host)?;
         self.execute(&body, host).map(|result| result.code)
     }
 
@@ -882,8 +1391,12 @@ impl Language {
 
     fn statement(&mut self, stmt: &Statement, host: &mut impl Host) -> Result<Outcome, String> {
         match stmt {
-            Statement::Let(name, expr) => {
-                let value = self.expression(expr, host)?;
+            Statement::Let(name, _) | Statement::Calculate(name, _) => {
+                let value = match stmt {
+                    Statement::Calculate(_, expr) => Value::Data(expr.evaluate(&self.vars)?),
+                    Statement::Let(_, expr) => self.expression(expr, host)?,
+                    _ => unreachable!(),
+                };
                 if host.exiting() {
                     return Ok(Outcome::default());
                 }
@@ -904,18 +1417,24 @@ impl Language {
                 Ok(Outcome::status(i32::from(*code)))
             }
             Statement::If(test, yes, no) => {
-                let (left, rest) = word(test);
-                let (op, right) = word(rest);
-                let cond = if matches!(op, "==" | "!=") {
-                    let equal =
-                        self.vars.atom(left)?.scalar()? == self.vars.atom(right)?.scalar()?;
-                    equal == (op == "==")
-                } else {
-                    let status = self.command(test, host)?;
-                    if host.exiting() || self.failed.is_some() {
-                        return Ok(status);
+                let cond = match test {
+                    Condition::Compare(expr) => expr.evaluate(&self.vars)?,
+                    Condition::Command(test) => {
+                        // A later REPL input can introduce additional bindings.
+                        let line = condition_command(
+                            test,
+                            &|key| {
+                                self.vars.globals.contains_key(key)
+                                    || self.vars.locals.iter().any(|scope| scope.contains_key(key))
+                            },
+                            &|name| self.vars.has_function(name),
+                        )?;
+                        let status = self.command(&line, host)?;
+                        if host.exiting() || self.failed.is_some() {
+                            return Ok(status);
+                        }
+                        status.code == 0
                     }
-                    status.code == 0
                 };
                 self.scoped(if cond { yes } else { no }, Scope::new(), host)
             }
@@ -985,13 +1504,27 @@ impl Language {
                 diagnostic: result.stderr,
             });
         }
-        let Some(f) = self.vars.functions.get(name).cloned() else {
-            return host.run(line, &self.vars).map(Outcome::status);
-        };
-        if composed(args) {
-            return host.run(line, &self.vars).map(Outcome::status);
+        if !self.vars.has_function(name) || composed(args) {
+            return host.run(line, self);
         }
-        let scope = self.vars.bind(&f, arguments(args))?;
+        self.invoke(name, arguments(args), host)
+    }
+
+    // A gated call has already been tokenized. Bind its original typed atoms
+    // exactly once, in the same scope as an ordinary standalone call.
+    pub(crate) fn invoke<'a>(
+        &mut self,
+        name: &str,
+        args: impl Iterator<Item = &'a str>,
+        host: &mut impl Host,
+    ) -> Result<Outcome, String> {
+        let f = self
+            .vars
+            .functions
+            .get(name)
+            .cloned()
+            .ok_or("未定義の関数")?;
+        let scope = self.vars.bind(&f, args)?;
         let result = self.scoped(&f.body, scope, host);
         self.returning = false;
         result

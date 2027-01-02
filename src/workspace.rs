@@ -1,3 +1,4 @@
+use crate::helper::{outln, output};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod clipboard;
@@ -41,11 +42,7 @@ impl Workspace {
     }
 
     pub(crate) fn validate_slot(name: &str, count: usize, replacing: bool) -> Result<(), String> {
-        if !(1..=64).contains(&name.len())
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
+        if !crate::word::valid_pin_name(name) {
             return Err("名前は英数字、_、- の 1〜64 文字で指定してください".into());
         }
         if count >= MAX_PINS && !replacing {
@@ -62,8 +59,8 @@ impl Workspace {
             return Err(TOO_LARGE.into());
         }
         let size = data.len();
+        outln!("[pin {name}] {size} bytes")?;
         self.pins.insert(name.into(), data);
-        println!("[pin {name}] {size} bytes");
         Ok(())
     }
 
@@ -80,7 +77,7 @@ impl Workspace {
             ("table", [key, format]) => self
                 .lookup(key)
                 .and_then(|data| table::render(data, format, columns()))
-                .map(|text| print!("{text}")),
+                .and_then(|text| output(format_args!("{text}"))),
             ("table", _) => Err("usage: table NAME json|csv".into()),
             ("session", [verb, path]) if command.session_request && verb == "save" => {
                 self.save(path.as_ref())
@@ -90,12 +87,10 @@ impl Workspace {
             }
             ("session", _) => Err("usage: session save|restore PATH（直接指定）".into()),
             ("view", args) => self.view(args),
-            ("pins", []) => {
-                for (key, data) in &self.pins {
-                    println!("{key}: {} bytes", data.len());
-                }
-                Ok(())
-            }
+            ("pins", []) => self
+                .pins
+                .iter()
+                .try_for_each(|(key, data)| outln!("{key}: {} bytes", data.len())),
             ("pins", _) => Err("usage: pins".into()),
             ("unpin", [key]) => self
                 .pins
@@ -120,16 +115,16 @@ impl Workspace {
 
     fn recall(&self, key: &str) -> Result<(), String> {
         let data = self.lookup(key)?;
-        println!("[{key}] {} bytes", data.len());
+        outln!("[{key}] {} bytes", data.len())?;
         if let Some((width, height)) = png_size(data) {
-            show_png(data, width, height);
+            show_png(data, width, height)?;
         } else {
             let mut lines = data.split_inclusive(|&b| b == b'\n');
             for line in lines.by_ref().take(12) {
-                println!("{}", excerpt(line.strip_suffix(b"\n").unwrap_or(line), 0));
+                outln!("{}", excerpt(line.strip_suffix(b"\n").unwrap_or(line), 0))?;
             }
             if lines.next().is_some() {
-                println!("…");
+                outln!("…")?;
             }
         }
         Ok(())
@@ -140,11 +135,11 @@ impl Workspace {
         let b = self.lookup(right)?;
         let offset = a.iter().zip(b).take_while(|(x, y)| x == y).count();
         if offset == a.len() && offset == b.len() {
-            println!("[{left} = {right}] identical ({} bytes)", a.len());
+            outln!("[{left} = {right}] identical ({} bytes)", a.len())?;
         } else {
-            println!("[{left} != {right}] first difference at byte {offset}");
-            println!("- {}", excerpt(a, offset));
-            println!("+ {}", excerpt(b, offset));
+            outln!("[{left} != {right}] first difference at byte {offset}")?;
+            outln!("- {}", excerpt(a, offset))?;
+            outln!("+ {}", excerpt(b, offset))?;
         }
         Ok(())
     }
@@ -161,13 +156,13 @@ impl Workspace {
         let col = (width - 5) / 2;
         let row = |l: &str, r: &str, sep: &str| {
             let l = fit(l, col);
-            println!(
+            outln!(
                 "{l}{} {sep} {}",
                 " ".repeat(col.saturating_sub(l.width())),
                 fit(r, col)
-            );
+            )
         };
-        row(left, right, "│");
+        row(left, right, "│")?;
         let mut lhs = a.split_inclusive(|&b| b == b'\n');
         let mut rhs = b.split_inclusive(|&b| b == b'\n');
         let show = |line: Option<&[u8]>| {
@@ -180,13 +175,12 @@ impl Workspace {
             if l.is_none() && r.is_none() {
                 break;
             }
-            row(&show(l), &show(r), if l == r { "│" } else { "≠" });
+            row(&show(l), &show(r), if l == r { "│" } else { "≠" })?;
         }
         if lhs.next().is_some() || rhs.next().is_some() {
-            println!("…");
+            outln!("…")?;
         }
-        println!("{}", if a == b { "identical" } else { "different" });
-        Ok(())
+        outln!("{}", if a == b { "identical" } else { "different" })
     }
 
     fn image(&mut self, key: &str, input: &[String]) -> Result<(), String> {
@@ -212,8 +206,7 @@ impl Workspace {
         }
         let (width, height) = png_size(&data).ok_or("image: PNG の形式が不正です")?;
         self.pin(key, data)?;
-        show_png(&self.pins[key], width, height);
-        Ok(())
+        show_png(&self.pins[key], width, height)
     }
 }
 
@@ -299,9 +292,10 @@ fn png_size(data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn show_png(data: &[u8], width: u32, height: u32) {
-    println!("PNG {width}x{height}");
-    draw(data, width, height, 100);
+fn show_png(data: &[u8], width: u32, height: u32) -> Result<(), String> {
+    outln!("PNG {width}x{height}")?;
+    draw(data, width, height, 100)?;
+    Ok(())
 }
 
 fn supports_images() -> bool {
@@ -313,9 +307,9 @@ fn supports_images() -> bool {
             || env::var("TERM").as_deref() == Ok("xterm-kitty"))
 }
 
-fn draw(data: &[u8], width: u32, height: u32, pct: u32) -> bool {
+fn draw(data: &[u8], width: u32, height: u32, pct: u32) -> Result<bool, String> {
     if !supports_images() || data.len() > MAX_INLINE || width > 4096 || height > 4096 {
-        return false;
+        return Ok(false);
     }
     let cols = ((16 * width / height).clamp(1, 32) * pct / 100).clamp(1, columns().max(1) as u32);
     let rows = ((16 * height / width).clamp(1, 8) * pct / 100)
@@ -323,14 +317,14 @@ fn draw(data: &[u8], width: u32, height: u32, pct: u32) -> bool {
         .min((cols * height / (2 * width)).max(1));
     let encoded = STANDARD.encode(data);
     if env::var("TERM_PROGRAM").as_deref() == Ok("iTerm.app") {
-        println!(
+        outln!(
             "\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio=1:{encoded}\x07",
             data.len()
-        );
-        return true;
+        )?;
+        return Ok(true);
     }
     if env::var("TERM").as_deref() != Ok("xterm-kitty") {
-        return false;
+        return Ok(false);
     }
     let mut remaining = encoded.as_str();
     let params = format!("a=T,f=100,c={cols},r={rows},");
@@ -339,12 +333,12 @@ fn draw(data: &[u8], width: u32, height: u32, pct: u32) -> bool {
     while !remaining.is_empty() {
         let (chunk, rest) = remaining.split_at(4096.min(remaining.len()));
         let more = u8::from(!rest.is_empty());
-        print!("\x1b_G{header}q=2,m={more};{chunk}\x1b\\");
+        output(format_args!("\x1b_G{header}q=2,m={more};{chunk}\x1b\\"))?;
         header = "";
         remaining = rest;
     }
-    println!();
-    true
+    outln!("")?;
+    Ok(true)
 }
 
 #[cfg(test)]

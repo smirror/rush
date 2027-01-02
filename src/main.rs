@@ -9,6 +9,7 @@ mod runtime;
 mod settings;
 mod shell;
 mod timeline;
+mod word;
 mod workspace;
 
 use helper::DynError;
@@ -39,7 +40,7 @@ fn main() -> Result<std::process::ExitCode, DynError> {
         return Ok(
             match language::check(&source, 0, parser::check, &|_| false) {
                 Ok(()) => {
-                    println!("構文 OK（未実行・値と外部コマンドは未判定）");
+                    helper::outln!("構文 OK（未実行・値と外部コマンドは未判定）")?;
                     std::process::ExitCode::SUCCESS
                 }
                 Err(e) => {

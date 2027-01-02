@@ -26,6 +26,79 @@ def repl(fd, command, until):
             until(b'... ')
     command('let bad = (printf bad).json()')
     assert 'recovered' in command('echo recovered')
+    assert 'try: 終了コード 1' in command('try: false')
+    assert 'still-running\r\n' in command('echo still-running')
+
+
+def submit(command, until, source):
+    *body, last = source.splitlines()
+    for line in body:
+        command(line, False)
+        until(b'... ')
+    return command(last)
+
+
+conditional_f = 'fn f {\nprintf ran > earlier\nif n o> 0 {\n}\n}'
+
+
+def late_bound_conditions():
+    wrapper = 'fn wrapper {\nprintf ran > before\nf\n}'
+    caller = 'fn caller n {\nprintf ran > before\nf\n}'
+    bound = [conditional_f, 'let n = 1']
+    for setup, invocation in [
+        (bound, 'f'),
+        ([conditional_f, wrapper, 'let n = 1'], 'wrapper'),
+        (bound, 'if true {\nprintf ran > before\nf\n}'),
+        (bound, 'f | cat'),
+        ([conditional_f.replace('if n', 'if true && n'), 'let n = 1'], 'f'),
+        (bound, 'printf ran > before && f'),
+        (bound, 'printf ran | f > existing'),
+        (bound, 'if f {\nprintf ran > before\n}'),
+        (bound, 'for item in stream lines f {\nprintf ran > before\n}'),
+        (bound, 'f > existing'),
+        (bound, 'let result = f'),
+        (bound, 'let job = spawn f'),
+        (bound, 'let rows = (f).lines()'),
+        # Define the caller first so its parameter only matters at invocation.
+        ([caller, conditional_f], 'caller 1'),
+    ]:
+        def check(fd, command, until):
+            submit(command, until, 'fn n {\nprintf probe > invoked\n}')
+            for source in setup:
+                output = submit(command, until, source)
+                assert '🙂' in output, (source, output)
+            output = submit(command, until, invocation)
+            assert '比較' in output, (invocation, output)
+            for marker in ['before', 'earlier', '0', 'invoked']:
+                assert not (root / marker).exists(), (invocation, marker)
+            assert (root / 'existing').read_text() == 'keep', invocation
+            if invocation == 'f':
+                submit(command, until, 'fn f {\nprintf recovered\n}')
+                assert 'recovered' in command('f')
+
+        with tempfile.TemporaryDirectory(prefix='rush-condition-') as home:
+            root = Path(home)
+            (root / 'existing').write_text('keep')
+            session(home, check)
+        assert not root.exists()
+    print('PASS: later bindings reject ambiguous function conditions before writes')
+
+
+def legal_function_calls():
+    def check(fd, command, until):
+        submit(command, until, 'fn n {\nprintf probe\n}')
+        submit(command, until, conditional_f)
+        submit(command, until, 'fn safe {\nprintf unrelated\n}')
+        command('f')
+        assert (root / '0').read_text() == 'probe'
+        assert '🙂' in command('let n = 1')
+        assert 'unrelated' in command('safe')
+
+    with tempfile.TemporaryDirectory(prefix='rush-legal-') as home:
+        root = Path(home)
+        session(home, check)
+    assert not root.exists()
+    print('PASS: unbound command and unrelated function remain callable')
 
 
 def interruptions(home):
@@ -94,6 +167,8 @@ def interruptions(home):
 
 
 if __name__ == '__main__':
+    legal_function_calls()
+    late_bound_conditions()
     with tempfile.TemporaryDirectory(prefix='rush-language-') as home:
         session(home, repl)
         interruptions(home)

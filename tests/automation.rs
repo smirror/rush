@@ -356,3 +356,117 @@ fn a_missing_home_stops_the_command_but_not_a_skipped_branch() {
     assert!(tmp.path().join("sample").exists());
     assert!(!tmp.path().join("~").exists());
 }
+
+#[test]
+fn relative_home_follows_cd_and_stays_literal_in_patterns() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let home = "home [ab] ? *";
+    for work in ["first", "second"] {
+        fs::create_dir_all(dir.join(work).join(home)).unwrap();
+        fs::write(dir.join(work).join("sample"), work).unwrap();
+    }
+    let decoy = dir.join("second/home [ab] x *");
+    fs::create_dir(&decoy).unwrap();
+    fs::write(decoy.join("decoy.txt"), "").unwrap();
+    let result = run(
+        dir,
+        r"export HOME 'home [ab] ? *'
+cd first
+pwd
+printf '%s\n' ~
+mv sample ~
+cd ../second
+pwd
+printf '%s\n' ~ ~/new
+mv sample ~/new
+printf 'saved\n' > ~/note.txt
+cat < ~/note.txt
+printf '%s\n' ~/*.txt
+",
+        &[],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let out = String::from_utf8(result.stdout).unwrap();
+    let lines: Vec<_> = out.lines().collect();
+    let (first, second) = (lines[0], lines[2]);
+    assert!(
+        first.ends_with("/first") && second.ends_with("/second"),
+        "{out}"
+    );
+    let (a, b) = (format!("{first}/{home}"), format!("{second}/{home}"));
+    let (new, note) = (format!("{b}/new"), format!("{b}/note.txt"));
+    assert_eq!(lines, [first, &a, second, &b, &new, "saved", &note]);
+    for (work, file) in [("first", "sample"), ("second", "new")] {
+        let moved = dir.join(work).join(home).join(file);
+        assert_eq!(fs::read_to_string(moved).unwrap(), work);
+        assert!(!dir.join(work).join("sample").exists());
+    }
+}
+
+#[test]
+fn invalid_home_fails_before_launch_without_changing_files() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("sample"), "source").unwrap();
+    fs::write(dir.join("regular"), "sentinel").unwrap();
+    let homes = [
+        None,
+        Some(std::path::PathBuf::new()),
+        Some("missing".into()),
+        Some(dir.join("absent")),
+        Some("regular".into()),
+        Some(dir.join("regular")),
+    ];
+    for home in homes {
+        for source in [
+            "mv sample ~",
+            "sh -c 'printf launched > marker' sh ~/new",
+            "printf clobber > ~",
+        ] {
+            fs::write(dir.join("home.rush"), source).unwrap();
+            let mut command = Command::new(env!("CARGO_BIN_EXE_rush"));
+            command.current_dir(dir).arg("home.rush");
+            match &home {
+                Some(home) => command.env("HOME", home),
+                None => command.env_remove("HOME"),
+            };
+            let result = command.output().unwrap();
+            assert!(!result.status.success(), "{home:?} {source}: {result:?}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("HOME"),
+                "{home:?} {source}: {result:?}"
+            );
+            for (file, data) in [("sample", "source"), ("regular", "sentinel")] {
+                assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), data);
+            }
+            for file in ["marker", "missing", "absent", "~"] {
+                assert!(!dir.join(file).exists(), "{home:?} {source}: {file}");
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_home_does_not_affect_literals_or_skipped_commands() {
+    let tmp = tempdir().unwrap();
+    let result = run(
+        tmp.path(),
+        r#"export HOME missing
+let value = '~/variable'
+true || echo ~
+false && echo ~ || printf 'skipped\n'
+printf '%s\n' '~' "~" \~ \~/file ~other ~other/path a/~ $value
+for item in argv {
+    printf '%s\n' $item
+}
+"#,
+        &["~", "~/arg"],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"skipped\n~\n~\n~\n~/file\n~other\n~other/path\na/~\n~/variable\n~\n~/arg\n",
+        "{result:?}"
+    );
+}

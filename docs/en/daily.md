@@ -68,13 +68,15 @@ rush looks up names only when you press Tab. It never runs commands to test them
 
 ## Use your home directory
 
-An unquoted `~` or leading `~/` in a command word expands to the current `$env.HOME`. For example, `mv sample ~` moves `sample` into your home directory. Spaces in the home path stay in the same argument. You can quote the rest of a path, as in `cat ~/'my notes'`. This also works in redirections and patterns such as `~/*.txt`. If HOME is unset or isn't absolute, rush reports an error before running the command.
+An unquoted `~` or leading `~/` in a command word expands to the current `$env.HOME`. For example, `mv sample ~` moves `sample` into your home directory. Spaces in the home path stay in the same argument. You can quote the rest of a path, as in `cat ~/'my notes'`. This also works in redirections and patterns such as `~/*.txt`. HOME must be an absolute or relative path to an existing directory. rush makes a relative path absolute using the current directory at the time the command runs, so its target can change after `cd`. The rest of the path, such as `new` in `~/new`, does not need to exist. If HOME is unset, empty, nonexistent, or not a directory, rush reports an error without starting the command. It does not check HOME for commands skipped by `&&` or `||`.
 
 Use `'~'` or `\~` for a literal tilde. The forms `~user`, values passed through variables or `argv`, and settings read from `~/.rushrc` stay literal.
 
 ## Match filenames with wildcards
 
 When you submit a line such as `ls *.rs src/*.rs`, rush expands `*` and `?` in unquoted arguments to matching filenames. To include dotfiles, specify the leading `.` explicitly.
+
+`.*` and `.?*` match real hidden files and directories. Wildcards never match `.` or `..`, so `.*/*` searches only inside hidden directories. You can still write `.` and `..` explicitly, as in `./.*` and `../*.rs`.
 
 No matches, more than 4,096 matches, and recursive `**` are errors. rush does not expand `'*.rs'`, `\*.rs`, variable values, or redirection targets. It skips searches in conditional branches that do not run.
 
