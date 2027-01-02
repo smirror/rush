@@ -137,4 +137,9 @@ def exercise(home):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-prompt-') as tmp:
-        exercise(tmp)
+        physical = Path(tmp, 'physical')
+        physical.mkdir()
+        # Force different logical and physical HOME spellings on both OSes.
+        logical = Path(tmp, 'logical')
+        logical.symlink_to(physical, target_is_directory=True)
+        exercise(str(logical))

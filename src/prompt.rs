@@ -62,7 +62,9 @@ impl Snapshot {
         let toolchain = env.get("RUSTUP_TOOLCHAIN");
         let path = env.get("PATH");
         let git = settings.git_prompt;
+        let home = info.home.clone();
         enum Part {
+            Home(PathBuf),
             Locked(bool),
             Package(String),
             Rust(String),
@@ -72,6 +74,14 @@ impl Snapshot {
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::Builder::new().spawn(move || {
             let probe = || -> Option<()> {
+                // current_dir() returns the physical path. HOME can use an
+                // alias such as /var on macOS, even for the same directory.
+                if let Some(home) = home
+                    && !cwd.starts_with(&home)
+                    && let Ok(real) = home.canonicalize()
+                {
+                    tx.send(Part::Home(real)).ok()?;
+                }
                 let locked = matches!(
                     access(&cwd, AccessFlags::W_OK),
                     Err(nix::errno::Errno::EACCES | nix::errno::Errno::EROFS)
@@ -105,6 +115,7 @@ impl Snapshot {
         }
         while let Ok(part) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             match part {
+                Part::Home(real) => info.home = Some(real),
                 Part::Locked(locked) => info.locked = locked,
                 Part::Package(v) => info.package = Some(v),
                 Part::Rust(v) => info.rust = Some(v),
