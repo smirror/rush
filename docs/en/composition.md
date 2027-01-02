@@ -90,6 +90,18 @@ Write `...$files` as a separate, unquoted argument to pass each array element as
 - Array or object elements and strings containing NUL are errors. If the arguments exceed the OS limit, rush won't split them across multiple invocations.
 - rush doesn't reinterpret values as globs, variables, or operators. External programs can still interpret filenames as options. Use `--` where supported or prefix filenames with `./`.
 
+JSON `null` remains a typed value in comparisons and function parameters. It differs from the string `"null"` (one argument containing `null`), `""` (one empty argument), and a missing key (a lookup error). If `$x` is `null` or any element of `...$pairs` is `null`, argument expansion fails at runtime. rush doesn't skip the element, launch the command, or truncate its output file. `--check` checks syntax only.
+
+To pass `null` as text, explicitly join it with an empty string using `++`:
+
+```text
+let data = (printf '%s' '{"value":null,"text":"null","empty":""}').json()
+let label = ++ '' $data.value
+printf '<%s>\n' $label $data.text $data.empty
+```
+
+This prints `<null>`, `<null>`, and `<>` on separate lines.
+
 ## Join strings
 
 In `let x = ++ 'string' $value ...`, `++` joins values without inserting a separator. Separate the operands with spaces. They can be quoted strings, integers, or scalar references beginning with `$`.

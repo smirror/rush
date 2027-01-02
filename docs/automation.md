@@ -106,7 +106,8 @@ UTF-8 の通常ファイルを 1 つ指定してください。パスの最後�
 let r = false | cat
 flow
 for stage in r.stages {
-    printf 'status=%s signal=%s\n' $stage.status $stage.signal
+    let signal = ++ '' $stage.signal
+    printf 'status=%s signal=%s\n' $stage.status $signal
 }
 ```
 

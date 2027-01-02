@@ -78,6 +78,29 @@ for item in data.items {
 }
 
 #[test]
+fn json_null_stays_typed_through_function_calls_until_concatenation() {
+    let out = script(
+        r#"
+let data = (printf '%s' '{"value":null,"text":"null","empty":"","items":["null","",true,2]}').json()
+fn show x {
+    if x == 'null' {
+        exit 7
+    }
+    if x == data.value {
+        let text = ++ '' $x
+        printf '<%s>' $text
+    }
+}
+show $data.value
+show $data.value | cat
+printf '<%s>' $data.text $data.empty ...$data.items
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"<null><null><null><><null><><true><2>");
+}
+
+#[test]
 fn nonzero_is_a_result_and_does_not_merge_stderr_into_stdout() {
     let out = script(
         r#"
