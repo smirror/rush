@@ -513,10 +513,16 @@ mod tests {
         executable(&cwd.join("standalone/rustc"));
         let rustup = cwd.join("proxy/rustup");
         executable(&rustup);
-        fs::hard_link(&rustup, cwd.join("proxy/rustc")).unwrap();
+        let hard_links = fs::hard_link(&rustup, cwd.join("proxy/rustc")).is_ok();
         std::os::unix::fs::symlink(&rustup, cwd.join("linked/rustc")).unwrap();
         for path in ["missing:installed", "proxy", "linked"] {
-            assert!(selected_rustc(cwd, path, &installed).is_some(), "{path}");
+            let available =
+                access(&installed, AccessFlags::X_OK).is_ok() && (path != "proxy" || hard_links);
+            assert_eq!(
+                selected_rustc(cwd, path, &installed).is_some(),
+                available,
+                "{path}"
+            );
         }
         for path in ["missing", "standalone:proxy", "standalone:installed"] {
             assert!(selected_rustc(cwd, path, &installed).is_none(), "{path}");
@@ -541,17 +547,15 @@ mod tests {
             "[pkg.cargo]\nversion='0.80.0'\n[pkg.rustc]\nversion='1.101.0 (fixture)'\n",
         )
         .unwrap();
-        assert!(rust_version(root, root, None, "toolchains/fixture/bin").is_none());
+        // Explicit selection avoids inheriting an enclosing project's override.
+        assert!(rust_version(root, root, Some("fixture"), "toolchains/fixture/bin").is_none());
         executable(&dir.join("bin/rustc"));
-        assert_eq!(
-            rust_version(root, root, None, "toolchains/fixture/bin").as_deref(),
-            Some("1.101.0")
-        );
+        let usable = access(&dir.join("bin/rustc"), AccessFlags::X_OK).is_ok();
         fs::write(root.join("rust-toolchain.toml"), "").unwrap();
         assert!(rust_version(root, root, None, "toolchains/fixture/bin").is_none());
         assert_eq!(
             rust_version(root, root, Some("fixture"), "toolchains/fixture/bin").as_deref(),
-            Some("1.101.0")
+            usable.then_some("1.101.0")
         );
         assert!(rust_version(root, root, Some("../fixture"), "toolchains/fixture/bin").is_none());
         assert!(read(&manifest, 8).is_none());

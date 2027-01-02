@@ -160,7 +160,17 @@ fn status(cwd: &Path, metadata: Option<&Path>) -> Option<Vec<u8>> {
         "--untracked-files=normal",
         "--ignore-submodules=all",
     ];
-    if metadata.is_some() {
+    if let Some(dir) = metadata {
+        // Transfer only a normalized boolean. Never copy project config,
+        // includes, filters, commands, or text supplied by the repository.
+        match git(cwd, &["config", "--type=bool", "--get", "core.fileMode"])? {
+            (0, value) if value == b"false\n" => {
+                std::fs::write(dir.join("config"), b"[core]\nfileMode = false\n").ok()?;
+            }
+            (0, value) if value == b"true\n" => (),
+            (1, _) => (),
+            _ => return None,
+        }
         args.extend(["--show-stash", "--find-renames"]);
     } else {
         args.push("--no-renames");

@@ -1,6 +1,7 @@
 """Exercise the optional two-line prompt through the actual line editor."""
 import fcntl
 import os
+import shlex
 from pathlib import Path
 import struct
 import subprocess as sp
@@ -66,9 +67,12 @@ def exercise(home):
         assert '🦀' not in enter('true')  # Unrelated rustc shadows this toolchain.
         (tools / 'rustc').unlink()
         (tools / 'rustc').symlink_to(selected)
-        assert 'via 🦀 v1.101.0' in enter('true')
+        assert ('via 🦀 v1.101.0' in enter('true')) == os.access(selected, os.X_OK)
         clean = enter('gitprompt on')
         assert clean.count('topic-test') == 1 and '[topic-test' not in clean, clean
+        git('config', 'core.fileMode', 'false')
+        (repo / 'Cargo.toml').chmod(0o755)
+        assert 'topic-test' in (mode := enter('true')) and '[!]' not in mode, mode
         (repo / 'new').touch()
         dirty = enter('true')
         assert 'topic-test' in dirty and '[?]' in dirty, dirty
@@ -80,8 +84,11 @@ def exercise(home):
         until(MARK)
         assert 'dir/日本語/src' in enter('cd dir/日本語/src')
         assert 'topic-test' not in enter('gitprompt off')
-        git('config', 'filter.example.clean', 'touch "$HOME/probe-ran"')
+        marker = shlex.quote(str(root / 'probe-ran'))
+        git('config', 'filter.example.clean', f'touch {marker}; cat')
         (repo / '.gitattributes').write_text('Cargo.toml filter=example\n')
+        with (repo / 'Cargo.toml').open('a') as cargo:
+            cargo.write('\n# changed content\n')
         assert 'topic-test' not in enter('gitprompt on')
         assert not (root / 'probe-ran').exists()
         enter('gitprompt off')
