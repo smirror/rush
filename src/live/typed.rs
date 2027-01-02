@@ -54,7 +54,7 @@ fn choices(pos: usize, prefix: &str, names: impl IntoIterator<Item = impl AsRef<
     let mut found = names
         .into_iter()
         .filter(|s| completion::matches_name(s.as_ref(), prefix))
-        .take(100)
+        .take(super::MAX_CANDIDATES)
         .map(|s| s.as_ref().to_owned())
         .collect::<Vec<_>>();
     completion::rank(prefix, &mut found);
@@ -70,7 +70,6 @@ fn choices(pos: usize, prefix: &str, names: impl IntoIterator<Item = impl AsRef<
 
 impl Candidates {
     fn fields(&self, token: &str, pos: usize, bytes_only: bool) -> Option<Matches> {
-        let token = token.strip_prefix('$').unwrap_or(token);
         let (name, field) = token.split_once('.')?;
         language::identifier(name).ok()?;
         let kind = self.values.get(name);
@@ -104,6 +103,24 @@ impl Candidates {
         Some(choices(pos, prefix, names))
     }
 
+    // Replace only the identifier. A miss is still a reference, not a path.
+    fn reference(&self, prefix: &str, pos: usize, stdin: bool) -> Matches {
+        if prefix.contains('.') {
+            let (at, mut names) = self.fields(prefix, pos, false).unwrap_or((pos, vec![]));
+            if stdin {
+                names.retain(|name| matches!(name.as_str(), "stdout" | "stderr" | "bytes()"));
+            }
+            return (if names.is_empty() { pos } else { at }, names);
+        }
+        let names = self
+            .values
+            .range(prefix.to_owned()..)
+            .take_while(|(name, _)| name.starts_with(prefix))
+            .filter(|(_, kind)| !stdin || matches!(kind, Binding::Bytes | Binding::Result))
+            .map(|(name, _)| name);
+        choices(pos, prefix, names)
+    }
+
     pub(super) fn statement(&self, line: &str, pos: usize) -> Option<Matches> {
         let space = [' ', '\t'];
         let (head, tail) = line.trim_start_matches(space).split_once(space)?;
@@ -135,17 +152,22 @@ impl Candidates {
         if head == "try:" || expr.contains(space) {
             return None;
         }
+        if let Some(prefix) = expr.strip_prefix('$') {
+            return Some(self.reference(prefix, pos, false));
+        }
         self.fields(expr, pos, false)
     }
 
     pub(super) fn argument(&self, edit: &Edit<'_>, pos: usize) -> Option<Matches> {
         let prefix = edit.prefix;
-        if prefix.starts_with('$') {
-            let (at, mut names) = self.fields(prefix, pos, false)?;
-            if matches!(edit.redirect, Some(("<<<", _))) {
-                names.retain(|name| matches!(name.as_str(), "stdout" | "stderr" | "bytes()"));
+        if let Some(name) = prefix
+            .strip_prefix('$')
+            .or_else(|| prefix.strip_prefix("...$"))
+        {
+            if edit.stage.words.is_empty() || (prefix.starts_with('.') && edit.redirect.is_some()) {
+                return Some((pos, vec![]));
             }
-            return Some((if names.is_empty() { pos } else { at }, names));
+            return Some(self.reference(name, pos, matches!(edit.redirect, Some(("<<<", _)))));
         }
         if edit.redirect.is_some() {
             return None;
@@ -166,6 +188,81 @@ impl Candidates {
 mod tests {
     use super::*;
     use rustyline::{Context, completion::Completer, history::DefaultHistory};
+
+    #[test]
+    fn session_names_follow_the_current_stage_and_reference_context() {
+        let mut live = Live::default();
+        live.functions.insert("demo_run".into());
+        live.aliases.insert("demo_run".into(), vec!["echo".into()]);
+        live.typed.values.insert("demo_arg".into(), Binding::Data);
+        live.typed.values.insert("demo_raw".into(), Binding::Bytes);
+        let h = DefaultHistory::new();
+        let c = Context::new(&h);
+        for (line, prefix, want) in [
+            ("demo_", "demo_", "demo_run"),
+            ("echo 猫\n  echo x | demo_", "demo_", "demo_run"),
+            ("let x = (demo_", "demo_", "demo_run"),
+            ("let x = (demo_run $demo_a", "demo_a", "demo_arg"),
+            ("let x=$demo_a", "demo_a", "demo_arg"),
+            ("for item in $demo_a", "demo_a", "demo_arg"),
+            ("if $demo_a", "demo_a", "demo_arg"),
+            ("cat ...$demo_a", "demo_a", "demo_arg"),
+            ("cat <$demo_a", "demo_a", "demo_arg"),
+            ("cat <<< $demo_", "demo_", "demo_raw"),
+        ] {
+            assert_eq!(
+                live.complete(line, line.len(), &c).unwrap(),
+                (line.len() - prefix.len(), vec![want.to_owned()]),
+                "{line}"
+            );
+        }
+        for line in [
+            "echo demo_",
+            "demo_run demo_",
+            "$demo_a",
+            "echo '$demo_a'",
+            r"echo \$demo_a",
+            "echo pre$demo_a",
+            "echo $demo_arg.tex",
+            "await $demo_a",
+            "fn demo_",
+            "# demo_",
+            "let x = 'demo_",
+            "cat <<< $demo_a",
+        ] {
+            assert_eq!(
+                live.complete(line, line.len(), &c).unwrap(),
+                (line.len(), vec![]),
+                "{line}"
+            );
+        }
+        live.typed
+            .values
+            .insert("demo_result".into(), Binding::Result);
+        let line = "demo_run $demo_result.dur";
+        assert_eq!(
+            live.complete(line, line.len(), &c).unwrap(),
+            (line.len() - 3, vec!["duration".to_owned()])
+        );
+    }
+
+    #[test]
+    fn session_name_limits_apply_before_insertion() {
+        let mut live = Live::default();
+        let h = DefaultHistory::new();
+        let c = Context::new(&h);
+        for i in 0..120 {
+            live.typed.values.insert(format!("many{i}"), Binding::Data);
+            live.functions.insert(format!("many{i}"));
+        }
+        for line in ["echo $many", "many", "let x = $many"] {
+            assert_eq!(live.complete(line, line.len(), &c).unwrap().1.len(), 100);
+        }
+        live.budget = std::time::Duration::ZERO;
+        for line in ["echo $many", "many", "let x = $many"] {
+            assert!(live.complete(line, line.len(), &c).unwrap().1.is_empty());
+        }
+    }
 
     #[test]
     fn typed_positions_do_not_fall_back_to_file_candidates() {

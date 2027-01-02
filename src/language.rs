@@ -1185,6 +1185,7 @@ pub fn check(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Binding {
+    Data,
     Result,
     Bytes,
     Job(usize),
@@ -1248,16 +1249,16 @@ pub struct Language {
 impl Language {
     // Only top-level metadata crosses into the line editor, never values.
     pub fn bindings(&self) -> impl Iterator<Item = (&String, Binding)> {
-        self.vars.globals.iter().filter_map(|(name, value)| {
-            Some((
+        self.vars.globals.iter().map(|(name, value)| {
+            (
                 name,
                 match value {
                     Value::Output(_) => Binding::Result,
                     Value::Bytes(_) => Binding::Bytes,
                     Value::Job(id) => Binding::Job(*id),
-                    Value::Data(_) => return None,
+                    Value::Data(_) => Binding::Data,
                 },
-            ))
+            )
         })
     }
 

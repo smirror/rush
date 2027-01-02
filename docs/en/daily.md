@@ -41,6 +41,16 @@ prompt 'OK> ' 'ERR> '
 
 You can put both settings in `~/.rushrc`.
 
+### Start without input history
+
+Run `rush --no-history` to start an interactive session that neither reads nor writes `~/.rush_history` and keeps no in-memory input history. Up Arrow and Ctrl+R cannot recall commands, and even `suggest on` shows no history suggestions. Rush still loads `~/.rushrc` and supports live previews.
+
+Even in ordinary sessions, Ctrl+C while editing discards the entire unfinished block, including lines already accepted with Enter. Only when the block closes does each Enter submission enter history. Lines joined with Ctrl+J stay in one entry. Ctrl+C after execution starts does not remove that entry.
+
+**This covers input history only.** `timeline` and `flow` still show execution details such as command names and exit status. Terminal scrollback and logs kept by other programs may retain input or output.
+
+The option takes no further arguments. Use `rush ./--no-history` to run a file with that name. In `rush task.rush --no-history`, the script receives the flag as an ordinary argument.
+
 ### Finish a line from history
 
 Suggestions are off by default. Use `suggest on` only if it is safe to display past commands on your terminal.

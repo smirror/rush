@@ -520,7 +520,14 @@ fn waits_only_when_requested_and_keeps_bytes_until_conversion() {
     assert!(Variables::default().spread("missing").is_err());
     let mut script = Language::default();
     script.set_argv(vec![]);
-    assert_eq!(script.bindings().count(), 0);
+    // The editor receives the name and kind, never the contents of argv.
+    assert_eq!(
+        script
+            .bindings()
+            .map(|(n, k)| (n.as_str(), k))
+            .collect::<Vec<_>>(),
+        [("argv", language::Binding::Data)]
+    );
     script
         .eval(
             "for x in argv {\nshow $missing\n}",

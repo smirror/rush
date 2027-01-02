@@ -52,6 +52,8 @@ Press Tab to complete the word immediately before the cursor. Suggestions depend
 - `.` where a path is expected → `./`
 - `rm -` → choose from options such as `-i` and `--`.
 
+If you define a function `demo_run` and a variable `demo_arg` in the current session, press Tab after `demo_r` in command position or `echo $demo_a` in an argument to complete `demo_run` or `echo $demo_arg`. Tab offers names only, never function bodies or variable values. Quoted `'$demo_a'` stays literal.
+
 Only an explicit Tab press adds actual command names and paths from a [limited local search](daily.md). See [Interactive use](interactive.md) for fuzzy matching and multiline editing.
 
 ## Screen updates during rapid typing
