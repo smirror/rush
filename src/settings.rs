@@ -30,6 +30,7 @@ pub struct Settings {
     pub git_prompt: bool,
     pub highlight: bool,
     pub prompt: Prompt,
+    pub kube: crate::kube::Preferences,
 }
 
 fn simple(text: &str) -> Result<Command, String> {
@@ -86,6 +87,9 @@ pub fn directive(name: &str) -> bool {
             | "prompt"
             | "suggest"
             | "gitprompt"
+            | "kubeprod"
+            | "kubealias"
+            | "kubeshow"
             | "highlight"
     )
 }
@@ -97,6 +101,7 @@ pub(crate) enum Change {
     GitPrompt(bool),
     Suggest(bool),
     Prompt(Prompt),
+    Kube(crate::kube::Directive),
     Alias(String, Vec<String>),
     Unalias(String),
     Env(String, Option<String>),
@@ -169,6 +174,9 @@ impl Settings {
                     "gitprompt" => Change::GitPrompt(enabled),
                     _ => Change::Suggest(enabled),
                 }
+            }
+            key @ ("kubeprod" | "kubealias" | "kubeshow") => {
+                Change::Kube(crate::kube::Directive::parse(key, args)?)
             }
             "prompt" => Change::Prompt(match args {
                 [style] if style == "reset" => Prompt::Default,
@@ -259,6 +267,7 @@ impl Settings {
             Change::GitPrompt(enabled) => self.git_prompt = enabled,
             Change::Suggest(enabled) => self.suggest = enabled,
             Change::Prompt(prompt) => self.prompt = prompt,
+            Change::Kube(change) => self.kube.apply(change)?,
             Change::Alias(name, argv) => {
                 self.aliases.insert(name, argv);
             }

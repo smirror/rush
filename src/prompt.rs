@@ -4,6 +4,7 @@ use crate::{
     navigation::{GitInfo, git_info, unsafe_char},
     settings::Settings,
 };
+use nix::sys::signal::Signal;
 use nix::unistd::{AccessFlags, access};
 use std::{
     fs::OpenOptions,
@@ -19,9 +20,33 @@ use std::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Default)]
+pub struct Outcome {
+    pub elapsed: Duration,
+    pub jobs: usize,
+    pub stopped: usize,
+    pub status: i32,
+    pub launch_failed: bool,
+    pub signal: Option<Signal>,
+    pub kube: Option<crate::kube::Label>,
+}
+
+fn hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: buf is writable for the supplied length. Reject truncated names.
+    if unsafe { nix::libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0)?;
+    String::from_utf8(buf[..end].to_vec()).ok()
+}
+
+#[derive(Default)]
 pub struct Snapshot {
     cwd: PathBuf,
     home: Option<PathBuf>,
+    identity: String,
+    container: bool,
+    ascii: bool,
     locked: bool,
     git: Option<GitInfo>,
     package: Option<String>,
@@ -30,6 +55,54 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    fn context(get: impl Fn(&str) -> Option<String>, root: bool) -> Self {
+        let value = |name: &str| get(name).filter(|v| !v.is_empty());
+        let present = |name: &str| value(name).is_some();
+        let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+            .into_iter()
+            .any(present);
+        // Avoid account database lookups: NSS may contact a remote server.
+        let clean = |s: String| {
+            (!s.is_empty() && s.len() <= 255 && !s.chars().any(unsafe_char)).then_some(s)
+        };
+        let login = value("LOGNAME").and_then(clean);
+        let mut identity = if root {
+            "root".into()
+        } else {
+            value("USER")
+                .and_then(clean)
+                .or_else(|| login.clone())
+                .filter(|u| u != "root")
+                .filter(|u| ssh || login.as_ref().is_some_and(|l| l != u))
+                .unwrap_or_default()
+        };
+        if ssh
+            && let Some(host) = value("HOSTNAME")
+                .or_else(|| value("HOST"))
+                .or_else(hostname)
+                .and_then(clean)
+        {
+            if !identity.is_empty() {
+                identity.push('@');
+            }
+            identity.push_str(&host);
+        }
+        let dumb = value("TERM").as_deref() == Some("dumb");
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().find_map(value);
+        let ascii = dumb
+            || locale.is_some_and(|l| {
+                let l = l.to_ascii_lowercase();
+                !l.contains("utf-8") && !l.contains("utf8")
+            });
+        Self {
+            identity,
+            container: present("container") || present("CONTAINER"),
+            ascii,
+            color: !dumb && get("NO_COLOR").is_none(),
+            ..Self::default()
+        }
+    }
+
     pub fn collect(settings: &Settings) -> Self {
         static BUSY: AtomicBool = AtomicBool::new(false);
         Self::collect_with(settings, &BUSY)
@@ -46,8 +119,8 @@ impl Snapshot {
         let mut info = Self {
             cwd: std::env::current_dir().unwrap_or_default(),
             home,
-            color: env.get("NO_COLOR").is_none() && env.get("TERM").as_deref() != Some("dumb"),
-            ..Self::default()
+            // SAFETY: geteuid has no arguments or preconditions.
+            ..Self::context(|name| env.get(name), unsafe { nix::libc::geteuid() } == 0)
         };
         // O_NONBLOCK doesn't bound metadata lookups (e.g. on a stalled mount).
         // Leave at most one worker outstanding, never queue stale probes.
@@ -64,16 +137,29 @@ impl Snapshot {
         let git = settings.git_prompt;
         let home = info.home.clone();
         enum Part {
+            Container,
             Home(PathBuf),
             Locked(bool),
             Package(String),
             Rust(String),
             Git(GitInfo),
         }
+        let container = info.container;
         let deadline = Instant::now() + Duration::from_millis(450);
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::Builder::new().spawn(move || {
             let probe = || -> Option<()> {
+                if !container
+                    && [
+                        "/.dockerenv",
+                        "/run/.containerenv",
+                        "/run/systemd/container",
+                    ]
+                    .iter()
+                    .any(|p| Path::new(p).symlink_metadata().is_ok_and(|m| m.is_file()))
+                {
+                    tx.send(Part::Container).ok()?;
+                }
                 // current_dir() returns the physical path. HOME can use an
                 // alias such as /var on macOS, even for the same directory.
                 if let Some(home) = home
@@ -115,6 +201,7 @@ impl Snapshot {
         }
         while let Ok(part) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             match part {
+                Part::Container => info.container = true,
                 Part::Home(real) => info.home = Some(real),
                 Part::Locked(locked) => info.locked = locked,
                 Part::Package(v) => info.package = Some(v),
@@ -159,32 +246,98 @@ impl Snapshot {
         }
     }
 
-    pub fn render(
-        &self,
-        columns: usize,
-        elapsed: Duration,
-        jobs: usize,
-        ok: bool,
-    ) -> (String, String) {
-        // Leave the rightmost cell unused to avoid terminal auto-wrap.
+    pub fn render(&self, columns: usize, outcome: Outcome) -> (String, String) {
+        let Outcome {
+            elapsed,
+            jobs,
+            stopped,
+            status,
+            launch_failed,
+            signal,
+            kube,
+        } = outcome;
+        let ok = status == 0;
+        // Leave the rightmost cell unused, except when PROD itself must wrap.
         let width = columns.saturating_sub(1);
+        let mut left = width;
+        let mut header = String::new();
+        if let Some(k) = &kube
+            && k.production
+        {
+            header = self.paint("31", &k.text);
+            left = left.saturating_sub(k.text.width());
+        }
+        let mut push = |text: &str, color: &str, reserve: usize| {
+            let size = text.width() + usize::from(!header.is_empty());
+            if text.is_empty() || size + reserve > left {
+                return false;
+            }
+            if !header.is_empty() {
+                header.push(' ');
+            }
+            header.push_str(&self.paint(color, text));
+            left -= size;
+            true
+        };
+        if !ok {
+            let cross = if self.ascii { "!" } else { "✘" };
+            let short = format!("{cross} {status}");
+            let reason = match (signal, launch_failed, status) {
+                (Some(sig), _, _) => Some(format!("{sig:?}")),
+                (None, true, 127) => Some("command not found".into()),
+                (None, true, 126) => Some("cannot execute".into()),
+                _ => None,
+            };
+            if !reason.is_some_and(|why| push(&format!("{short} {why}"), "31", 0))
+                && !push(&short, "31", 0)
+            {
+                push(&status.to_string(), "31", 0);
+            }
+        }
+        // Leave a separator and at least three cells for the directory.
+        const CWD_SPACE: usize = 4;
+        push(&self.identity, "33", CWD_SPACE);
+        if self.container {
+            push("[container]", "33", CWD_SPACE);
+        }
+        if let Some(k) = &kube
+            && !k.production
+        {
+            push(&k.text, "33", CWD_SPACE);
+        }
         let directory = self.directory();
         let mut location = directory.as_str();
-        while location.width() > width {
+        let mut available = left.saturating_sub(usize::from(!header.is_empty()));
+        let lock = if self.ascii { " [locked]" } else { " 🔒" };
+        let show_lock = self.locked && available >= lock.width() + 2;
+        if show_lock {
+            available -= lock.width();
+        }
+        while location.width() > available {
             let Some((_, tail)) = location.split_once('/') else {
                 break;
             };
             location = tail;
         }
-        let location = clip(location, width);
-        let mut header = self.paint("36", location);
-        let mut left = width.saturating_sub(location.width());
-        if self.locked && left >= " 🔒".width() {
-            header.push_str(&self.paint("31", " 🔒"));
-            left -= " 🔒".width();
+        let location = clip(location, available);
+        if !location.is_empty() {
+            if !header.is_empty() {
+                header.push(' ');
+            }
+            header.push_str(&self.paint("36", location));
+        }
+        if show_lock {
+            header.push_str(&self.paint("31", lock));
+        }
+        left = available - location.width();
+        let time = (elapsed.as_secs() >= 2)
+            .then(|| format!("{}s", elapsed.as_secs()))
+            .filter(|s| " took ".len() + s.len() <= left);
+        if let Some(t) = &time {
+            left -= " took ".len() + t.len();
         }
         if let Some(git) = &self.git {
-            let prefix = " on  ";
+            let prefix = if self.ascii { " on " } else { " on  " };
             let available = left.saturating_sub(prefix.width());
             let truncated = git.branch.width() > available;
             let branch = clip(
@@ -193,7 +346,13 @@ impl Snapshot {
             );
             if branch.width() > 0 {
                 header.push_str(prefix);
-                let suffix = if truncated { "…" } else { "" };
+                let suffix = if !truncated {
+                    ""
+                } else if self.ascii {
+                    "~"
+                } else {
+                    "…"
+                };
                 header.push_str(&self.paint("35", &format!("{branch}{suffix}")));
                 left -= prefix.width() + branch.width() + suffix.width();
                 let marks = format!(" [{}]", git.marks);
@@ -212,29 +371,39 @@ impl Snapshot {
             }
         };
         if let Some(v) = &self.package {
-            append(" is ", "38;5;208", format!("📦 v{v}"));
+            let icon = if self.ascii { "" } else { "📦 " };
+            append(" is ", "38;5;208", format!("{icon}v{v}"));
         }
         if let Some(v) = &self.rust {
-            append(" via ", "31", format!("🦀 v{v}"));
+            let icon = if self.ascii { "rust " } else { "🦀 " };
+            append(" via ", "31", format!("{icon}v{v}"));
         }
-        if elapsed.as_secs() >= 2 {
-            append(" took ", "33", format!("{}s", elapsed.as_secs()));
+        if let Some(time) = time {
+            header.push_str(" took ");
+            header.push_str(&self.paint("33", &time));
         }
         let marker = if ok || self.color {
-            "❯"
+            if self.ascii { ">" } else { "❯" }
         } else if width < 4 {
             "!"
+        } else if self.ascii {
+            "! >"
         } else {
             "! ❯"
         };
         let mut input = self.paint(if ok { "32" } else { "31" }, marker);
         input.push(' ');
         if jobs > 0 {
-            let count = if jobs == 1 {
+            let mut count = if self.ascii {
+                format!("jobs:{jobs}")
+            } else if jobs == 1 {
                 "✦".into()
             } else {
                 format!("✦{jobs}")
             };
+            if stopped > 0 {
+                count.push_str(&format!(" stopped:{stopped}"));
+            }
             if count.width() + marker.width() + 2 <= width {
                 input = format!("{} {input}", self.paint("34", &count));
             }
@@ -427,31 +596,206 @@ mod tests {
         }
     }
 
+    fn outcome(ms: u64, jobs: usize, status: i32) -> Outcome {
+        Outcome {
+            elapsed: Duration::from_millis(ms),
+            jobs,
+            status,
+            ..Outcome::default()
+        }
+    }
+
+    fn context(vars: &[(&str, &str)], root: bool) -> Snapshot {
+        Snapshot::context(
+            |key| {
+                vars.iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            },
+            root,
+        )
+    }
+
+    #[test]
+    fn location_context() {
+        let normal = [("USER", "dev"), ("LOGNAME", "dev"), ("HOSTNAME", "local")];
+        assert_eq!(context(&normal, false).identity, "");
+        assert_eq!(context(&normal, true).identity, "root");
+        assert_eq!(
+            context(&[("USER", "dev"), ("LOGNAME", "other")], false).identity,
+            "dev"
+        );
+        let ssh = [
+            ("SSH_CONNECTION", "1"),
+            ("HOSTNAME", "web01"),
+            ("USER", "deploy"),
+            ("container", "podman"),
+            ("NO_COLOR", "1"),
+        ];
+        assert_eq!(context(&ssh, true).identity, "root@web01");
+        let mut info = context(&ssh, false);
+        info.cwd = "/app".into();
+        info.locked = true;
+        assert_eq!(
+            info.render(80, Outcome::default()).0,
+            "deploy@web01 [container] /app 🔒"
+        );
+        assert_eq!(
+            context(
+                &[("SSH_TTY", "1"), ("HOSTNAME", "bad\x1b"), ("USER", "bad\n")],
+                false
+            )
+            .identity,
+            ""
+        );
+    }
+
+    #[test]
+    fn only_effective_root_gets_root_identity() {
+        for key in ["USER", "LOGNAME"] {
+            let vars = [(key, "root"), ("SSH_TTY", "1"), ("HOSTNAME", "web")];
+            assert_eq!(context(&vars, false).identity, "web");
+            assert_eq!(context(&vars, true).identity, "root@web");
+        }
+        assert_eq!(
+            context(&[("USER", "root"), ("LOGNAME", "dev")], false).identity,
+            ""
+        );
+    }
+
+    #[test]
+    fn launch_failure_is_not_an_explicit_exit() {
+        let mut info = Snapshot {
+            cwd: "/app".into(),
+            ..Snapshot::default()
+        };
+        for (status, reason) in [(126, "cannot execute"), (127, "command not found")] {
+            let failed = || Outcome {
+                launch_failed: true,
+                ..outcome(0, 1, status)
+            };
+            assert_eq!(
+                info.render(80, outcome(0, 1, status)).0,
+                format!("✘ {status} /app")
+            );
+            assert_eq!(
+                info.render(80, failed()),
+                (format!("✘ {status} {reason} /app"), "✦ ! ❯ ".into())
+            );
+            assert_eq!(info.render(13, failed()).0, format!("✘ {status} /app"));
+            info.color = true;
+            let (header, input) = info.render(80, failed());
+            assert!(header.starts_with(&format!("\x1b[1;31m✘ {status} {reason}\x1b[0m ")));
+            assert_eq!(input, "\x1b[1;34m✦\x1b[0m \x1b[1;31m❯\x1b[0m ");
+            info.color = false;
+        }
+    }
+
+    #[test]
+    fn optional_context_leaves_room_for_directory() {
+        let mut info = Snapshot {
+            cwd: "/app".into(),
+            home: Some("/app".into()),
+            container: true,
+            ..Snapshot::default()
+        };
+        assert_eq!(info.render(13, Outcome::default()).0, "~");
+        assert_eq!(info.render(16, Outcome::default()).0, "[container] ~");
+        info.identity = "deploy@host".into();
+        let kube = |production| Outcome {
+            kube: Some(crate::kube::Label {
+                text: if production {
+                    "PROD target"
+                } else {
+                    "k8s staging"
+                }
+                .into(),
+                production,
+            }),
+            ..Outcome::default()
+        };
+        assert_eq!(info.render(13, kube(false)).0, "~");
+        assert_eq!(info.render(13, kube(true)).0, "PROD target");
+    }
+
+    #[test]
+    fn production_and_failure_take_priority() {
+        let mut info = demo();
+        let target = "PROD 東京 (payments)";
+        let prod = || Outcome {
+            kube: Some(crate::kube::Label {
+                production: true,
+                text: target.into(),
+            }),
+            signal: Some(Signal::SIGKILL),
+            stopped: 1,
+            ..outcome(2000, 2, 137)
+        };
+        for columns in 0..100 {
+            let (header, _) = info.render(columns, prod());
+            assert!(header.starts_with(target));
+            assert!(header.width() <= target.width().max(columns.saturating_sub(1)));
+        }
+        let (header, input) = info.render(100, prod());
+        assert!(header.starts_with("PROD 東京 (payments) ✘ 137 SIGKILL demo"));
+        assert_eq!(input, "✦2 stopped:1 ! ❯ ");
+        info.color = true;
+        assert_eq!(
+            info.render(5, prod()).0,
+            format!("\x1b[1;31m{target}\x1b[0m")
+        );
+    }
+
+    #[test]
+    fn ascii_and_signal_provenance() {
+        assert!(context(&[("LANG", "C")], false).ascii);
+        assert!(!context(&[("LANG", "C"), ("LC_CTYPE", "UTF-8")], false).ascii);
+        let mut info = context(&[("TERM", "dumb")], false);
+        info.locked = true;
+        info.cwd = "/app".into();
+        for status in [1, 126, 127, 130, 137] {
+            assert_eq!(
+                info.render(80, outcome(0, 0, status)).0,
+                format!("! {status} /app [locked]")
+            );
+        }
+        let (header, input) = info.render(
+            80,
+            Outcome {
+                signal: Some(Signal::SIGINT),
+                stopped: 1,
+                ..outcome(0, 1, 130)
+            },
+        );
+        assert_eq!(header, "! 130 SIGINT /app [locked]");
+        assert_eq!(input, "jobs:1 stopped:1 ! > ");
+    }
+
     #[test]
     fn timing_jobs_and_exit_status() {
         let mut info = demo();
         let base = "demo on  main [!?] is 📦 v0.2.0 via 🦀 v1.101.0";
-        for (ms, jobs, ok, suffix, input) in [
-            (1999, 0, true, "", "❯ "),
-            (2000, 1, true, " took 2s", "✦ ❯ "),
-            (3500, 2, false, " took 3s", "✦2 ! ❯ "),
+        for (ms, jobs, status, suffix, input) in [
+            (1999, 0, 0, "", "❯ "),
+            (2000, 1, 0, " took 2s", "✦ ❯ "),
+            (3500, 2, 1, " took 3s", "✦2 ! ❯ "),
         ] {
             assert_eq!(
-                info.render(80, Duration::from_millis(ms), jobs, ok),
-                (format!("{base}{suffix}"), input.into())
+                info.render(80, outcome(ms, jobs, status)),
+                (
+                    format!("{}{base}{suffix}", if status == 0 { "" } else { "✘ 1 " }),
+                    input.into()
+                )
             );
         }
         info.color = true;
-        let (header, input) = info.render(80, Duration::from_secs(2), 2, false);
+        let (header, input) = info.render(80, outcome(2000, 2, 1));
         assert_eq!(
             header,
-            "\x1b[1;36mdemo\x1b[0m on  \x1b[1;35mmain\x1b[0m\x1b[1;31m [!?]\x1b[0m is \x1b[1;38;5;208m📦 v0.2.0\x1b[0m via \x1b[1;31m🦀 v1.101.0\x1b[0m took \x1b[1;33m2s\x1b[0m"
+            "\x1b[1;31m✘ 1\x1b[0m \x1b[1;36mdemo\x1b[0m on  \x1b[1;35mmain\x1b[0m\x1b[1;31m [!?]\x1b[0m is \x1b[1;38;5;208m📦 v0.2.0\x1b[0m via \x1b[1;31m🦀 v1.101.0\x1b[0m took \x1b[1;33m2s\x1b[0m"
         );
         assert_eq!(input, "\x1b[1;34m✦2\x1b[0m \x1b[1;31m❯\x1b[0m ");
-        assert_eq!(
-            info.render(80, Duration::ZERO, 0, true).1,
-            "\x1b[1;32m❯\x1b[0m "
-        );
+        assert_eq!(info.render(80, Outcome::default()).1, "\x1b[1;32m❯\x1b[0m ");
     }
 
     #[test]
@@ -462,7 +806,7 @@ mod tests {
         info.locked = true;
         assert_eq!(info.directory(), "demo/犬��[2J");
         for columns in 1..100 {
-            let (header, input) = info.render(columns, Duration::from_secs(2), 1, false);
+            let (header, input) = info.render(columns, outcome(2000, 1, 1));
             assert!(input.width() <= columns.saturating_sub(1).max(2));
             assert!(header.width() < columns, "{columns}: {header}");
             assert!(!header.chars().any(char::is_control));
@@ -475,7 +819,7 @@ mod tests {
             home: Some("/home".into()),
             ..Snapshot::default()
         };
-        assert_eq!(info.render(80, Duration::ZERO, 0, true).0, "~/work/demo");
+        assert_eq!(info.render(80, Outcome::default()).0, "~/work/demo");
         info.cwd = "/home".into();
         assert_eq!(info.directory(), "~");
     }

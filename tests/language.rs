@@ -255,6 +255,12 @@ printf unreachable
 struct Recorder(Vec<String>);
 
 impl Host for Recorder {
+    fn set_status(&mut self, status: &language::Outcome) {
+        // This host only returns numeric statuses; neither a missing program
+        // nor a signal can be inferred from a return value.
+        assert!(!status.launch_failed && status.signal.is_none());
+    }
+
     fn run(&mut self, line: &str, lang: &mut Language) -> Result<language::Outcome, String> {
         let vars = &lang.vars;
         if line == "invoke_stage" {

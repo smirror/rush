@@ -2,6 +2,7 @@
 #[path = "expression.rs"]
 mod expression;
 use expression::{Comparison, Expression, calculation};
+use nix::sys::signal::Signal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::{
@@ -22,7 +23,7 @@ pub enum RecordMode {
 
 pub trait Records {
     fn next(&mut self, mode: RecordMode) -> Result<Option<Vec<u8>>, String>;
-    fn finish(self: Box<Self>, cancel: bool) -> (u64, i32);
+    fn finish(self: Box<Self>, cancel: bool) -> (u64, Outcome);
 }
 
 pub trait Host {
@@ -51,7 +52,7 @@ pub trait Host {
     fn capture(&mut self, line: &str, vars: &Variables, background: bool) -> Result<usize, String>;
     fn wait(&mut self, id: usize, cancel: bool) -> Result<Output, String>;
     fn exiting(&self) -> bool;
-    fn set_status(&mut self, _status: i32) {}
+    fn set_status(&mut self, _status: &Outcome) {}
 }
 
 // A typed snapshot is sent over a private pipe. Byte arrays must not turn
@@ -165,12 +166,18 @@ fn scalar_argument(value: Json) -> Result<String, String> {
 #[derive(Default)]
 pub struct Outcome {
     pub(crate) code: i32,
+    pub(crate) signal: Option<Signal>,
+    pub(crate) launch_failed: bool,
     diagnostic: Vec<u8>,
 }
 impl Outcome {
     pub(crate) fn status(code: i32) -> Self {
+        Self::completed(code, None)
+    }
+    pub(crate) fn completed(code: i32, signal: Option<Signal>) -> Self {
         Self {
             code,
+            signal,
             ..Self::default()
         }
     }
@@ -1393,12 +1400,18 @@ impl Language {
             status = self
                 .statement(stmt, host)
                 .map_err(|e| format!("{n} 行目: {e}"))?;
-            host.set_status(status.code);
+            host.set_status(&status);
             if self.returning {
                 break;
             }
             if let Some(code) = self.failed {
-                return Ok(Outcome::status(code));
+                // The inner try already reported its diagnostic. Preserve the
+                // origin of the failure as it propagates through outer scopes.
+                return Ok(Outcome {
+                    code,
+                    diagnostic: Vec::new(),
+                    ..status
+                });
             }
             if matches!(stmt, Statement::Try(_)) && status.code != 0 && !host.exiting() {
                 status.report(*n);
@@ -1496,13 +1509,14 @@ impl Language {
                 })();
                 let cancel =
                     read.is_err() || host.exiting() || self.failed.is_some() || self.returning;
-                let (id, code) = source.finish(cancel);
+                let (id, producer) = source.finish(cancel);
+                let code = producer.code;
                 host.finish_stream(id, code);
                 read?;
                 if !cancel && code != 0 {
                     self.failed = Some(code);
                     eprintln!("rush: stream: 送信側の終了コード {code}");
-                    return Ok(Outcome::status(code));
+                    return Ok(producer);
                 }
                 Ok(status)
             }
@@ -1536,7 +1550,12 @@ impl Language {
             let result = self.wait(args, name == "cancel", host)?;
             return Ok(Outcome {
                 code: result.status,
+                signal: result
+                    .stages
+                    .last()
+                    .and_then(|&(_, sig)| Signal::try_from(sig?).ok()),
                 diagnostic: result.stderr,
+                launch_failed: false,
             });
         }
         if !self.vars.has_function(name) || composed(args) {

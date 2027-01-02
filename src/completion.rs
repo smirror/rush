@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// mount table は Tab ごとに読み直す。ネットワークや自動マウントに
+/// mount table は探索ごとに読み直す。ネットワークや自動マウントに
 /// stat で問い合わせない。判定不能時は固定候補だけにする。
 #[cfg(target_os = "macos")]
 fn mounts() -> Vec<(PathBuf, bool)> {
@@ -117,8 +117,12 @@ impl Search {
         self.remaining == 0 || self.start.elapsed() > Duration::from_millis(30)
     }
     fn local_path(&self, absolute: &Path, depth: usize) -> Option<PathBuf> {
+        self.checked_path(absolute, depth).ok()
+    }
+    fn checked_path(&self, absolute: &Path, depth: usize) -> std::io::Result<PathBuf> {
+        use std::io::ErrorKind::PermissionDenied;
         if depth > 8 || !absolute.is_absolute() {
-            return None;
+            return Err(PermissionDenied.into());
         }
         let mut path = PathBuf::from("/");
         let mut parts = absolute.components();
@@ -127,29 +131,34 @@ impl Search {
                 Component::Normal(name) => {
                     path.push(name);
                     if self.expired() || !self.allowed(&path) {
-                        return None;
+                        return Err(PermissionDenied.into());
                     }
-                    if fs::symlink_metadata(&path).ok()?.is_symlink() {
-                        let mut target = path.parent()?.join(fs::read_link(&path).ok()?);
+                    if fs::symlink_metadata(&path)?.is_symlink() {
+                        let mut target = path
+                            .parent()
+                            .ok_or(PermissionDenied)?
+                            .join(fs::read_link(&path)?);
                         if !parts.as_path().as_os_str().is_empty() {
                             target.push(parts.as_path());
                         }
-                        return self.local_path(&target, depth + 1);
+                        return self.checked_path(&target, depth + 1);
                     }
                 }
                 Component::ParentDir => {
                     // Only collapse `..` if the OS can traverse it. The previous
                     // component may be a file or lack search permission.
                     if self.expired() || !self.allowed(&path) {
-                        return None;
+                        return Err(PermissionDenied.into());
                     }
-                    fs::symlink_metadata(path.join("..")).ok()?;
+                    fs::symlink_metadata(path.join(".."))?;
                     path.pop();
                 }
                 _ => (),
             }
         }
-        self.allowed(&path).then_some(path)
+        self.allowed(&path)
+            .then_some(path)
+            .ok_or(PermissionDenied.into())
     }
     fn list(
         &mut self,
@@ -216,6 +225,17 @@ impl Search {
             results.insert(if is_dir { format!("{name}/") } else { name });
         }
     }
+}
+
+// Share the same mount and symlink policy with configuration refreshes.
+// Distinguish missing files (allowed in a list) from untrusted paths.
+pub(crate) fn local_resolver() -> impl Fn(&Path) -> std::io::Result<PathBuf> {
+    let check = Search {
+        start: Instant::now(),
+        remaining: 1,
+        mounts: mounts(),
+    };
+    move |path| check.checked_path(path, 0)
 }
 
 // A leading comma in the final path component opts into subsequence

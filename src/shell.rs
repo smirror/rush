@@ -22,14 +22,27 @@ use std::{
         unix::process::CommandExt,
     },
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 // 前面ジョブの SIGINT と、wait 中などに直接受けた SIGINT を評価単位で保持する。
 // 次のプロンプトまでは関数・ループ・条件実行のどこからでも中断を確認できる。
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+// An upstream SIGINT still aborts evaluation with 130, but it is not the
+// final stage's signal. Keep it distinct from terminal and final SIGINT.
+const UPSTREAM: u8 = 1;
+const DIRECT_OR_FINAL: u8 = 2;
+static INTERRUPTED: AtomicU8 = AtomicU8::new(0);
 extern "C" fn interrupt(_: i32) {
-    INTERRUPTED.store(true, Ordering::Relaxed);
+    INTERRUPTED.store(DIRECT_OR_FINAL, Ordering::Relaxed);
+}
+
+fn job_interrupt(final_or_terminal: bool) {
+    let source = if final_or_terminal {
+        DIRECT_OR_FINAL
+    } else {
+        UPSTREAM
+    };
+    INTERRUPTED.fetch_or(source, Ordering::Relaxed);
 }
 
 // 対話中の Ctrl+\ は、wait に入ってから受けたものだけを wait が消費する。
@@ -118,6 +131,8 @@ pub struct Shell {
     timeline: crate::timeline::Timeline,
     workspace: Workspace,
     status: i32,
+    signal: Option<Signal>,
+    launch_failed: bool,
     elapsed: std::time::Duration,
     exit: Option<i32>,
 }
@@ -168,6 +183,8 @@ impl Shell {
             timeline: Default::default(),
             workspace: Workspace::default(),
             status: 0,
+            signal: None,
+            launch_failed: false,
             elapsed: std::time::Duration::ZERO,
             exit: None,
         }
@@ -206,7 +223,7 @@ impl Shell {
     }
 
     fn interrupted(&self) -> bool {
-        INTERRUPTED.load(Ordering::Relaxed)
+        INTERRUPTED.load(Ordering::Relaxed) != 0
     }
 
     fn script_interrupted(&self) -> bool {
@@ -264,14 +281,21 @@ impl Shell {
         if let Some(start) = started {
             self.elapsed = start.elapsed();
         }
-        self.status = if self.interrupted() {
-            128 + Signal::SIGINT as i32
-        } else {
-            result.unwrap_or_else(|e| {
+        let interrupted = INTERRUPTED.load(Ordering::Relaxed);
+        if interrupted != 0 {
+            let signal = (interrupted & DIRECT_OR_FINAL != 0).then_some(Signal::SIGINT);
+            self.set_status(&Outcome::completed(128 + Signal::SIGINT as i32, signal));
+            return;
+        }
+        match result {
+            // Empty blocks do not call set_status.
+            Ok(0) => self.set_status(&Outcome::default()),
+            Ok(code) => self.status = code,
+            Err(e) => {
                 eprintln!("rush: {e}");
-                2
-            })
-        };
+                self.set_status(&Outcome::status(2));
+            }
+        }
     }
 
     fn repl(&mut self, language: &mut Language) -> Result<(), DynError> {
@@ -308,7 +332,7 @@ impl Shell {
         let mut snapshot = None;
         while self.exit.is_none() && !self.script_interrupted() {
             if interactive {
-                INTERRUPTED.store(false, Ordering::Relaxed);
+                INTERRUPTED.store(0, Ordering::Relaxed);
             }
             if let Some(live) = rl.helper_mut() {
                 live.configure(&self.settings);
@@ -333,13 +357,29 @@ impl Shell {
             } else if matches!(self.settings.prompt, Prompt::Starship) {
                 let info = snapshot
                     .get_or_insert_with(|| crate::prompt::Snapshot::collect(&self.settings));
-                let jobs = self
-                    .jobs
-                    .values()
-                    .filter(|(job, _)| !matches!(job.state(), State::Done(_)))
-                    .count();
+                let (mut jobs, mut stopped) = (0, 0);
+                let spawned = self.captures.values().map(|(capture, ..)| &capture.job);
+                for job in self.jobs.values().map(|(job, _)| job).chain(spawned) {
+                    match job.state() {
+                        State::Done(_) => continue,
+                        State::Stopped => stopped += 1,
+                        State::Running => (),
+                    }
+                    jobs += 1;
+                }
                 let columns = rl.dimensions().map_or(80, |(cols, _)| cols);
-                let (header, input) = info.render(columns, self.elapsed, jobs, self.status == 0);
+                let (header, input) = info.render(
+                    columns,
+                    crate::prompt::Outcome {
+                        elapsed: self.elapsed,
+                        jobs,
+                        stopped,
+                        status: self.status,
+                        signal: self.signal,
+                        launch_failed: self.launch_failed,
+                        kube: crate::kube::View::new(&self.settings).prompt(),
+                    },
+                );
                 // Only the editable line belongs to rustyline. Redraws (including
                 // after a resize) must not repeat the blank line or the header.
                 writeln!(io::stdout(), "\n{header}")?;
@@ -372,7 +412,7 @@ impl Shell {
                 Err(ReadlineError::Eof) => {
                     if depth > 0 {
                         eprintln!("rush: ブロックを閉じる }} が必要です");
-                        self.status = 2;
+                        self.set_status(&Outcome::status(2));
                     }
                     break;
                 }
@@ -409,10 +449,16 @@ impl Shell {
         Ok(())
     }
 
+    fn last_outcome(&self) -> Outcome {
+        let mut outcome = Outcome::completed(self.status, self.signal);
+        outcome.launch_failed = self.launch_failed;
+        outcome
+    }
+
     fn execute(&mut self, line: &str, language: &mut Language) -> Result<Outcome, String> {
         let plans = parser::parse_with(line, &|name| language.vars.has_function(name))
             .map_err(|e| e.to_string())?;
-        let mut result = Outcome::status(self.status);
+        let mut result = self.last_outcome();
         for plan in plans {
             if self.exiting() || language.failed.is_some() {
                 break;
@@ -434,7 +480,7 @@ impl Shell {
                     cmd.args.iter().map(|word| word.source.as_str()),
                     self,
                 )?;
-                self.status = result.code;
+                self.set_status(&result);
                 continue;
             }
             let vars = &language.vars;
@@ -453,8 +499,8 @@ impl Shell {
                 }
                 if let Err(error) = dispatch::pin_usage(&first.args, plan.background) {
                     let _ = writeln!(io::stderr().lock(), "rush: {error}");
-                    self.status = 1;
-                    result = Outcome::status(self.status);
+                    result = Outcome::status(1);
+                    self.set_status(&result);
                     continue;
                 }
                 if first.values.contains(&1) {
@@ -486,15 +532,15 @@ impl Shell {
             let mode = self.mode(plan.background);
             let entry = record.then(|| self.timeline.begin(&plan, mode, output));
             let job = self.next_id;
-            self.status = match self.pipeline(line, plan, inputs, pin, language) {
+            result = match self.pipeline(line, plan, inputs, pin, language) {
                 Ok(status) => status,
                 Err(e) => {
                     // stderr may have been sent to the same closed pipe as stdout.
                     let _ = writeln!(io::stderr().lock(), "rush: {e}");
-                    1
+                    Outcome::status(1)
                 }
             };
-            result = Outcome::status(self.status);
+            self.set_status(&result);
             if let Some(id) = entry {
                 self.timeline
                     .finish(id, self.status, self.jobs.contains_key(&job).then_some(job));
@@ -510,7 +556,7 @@ impl Shell {
         inputs: Inputs,
         pin: Option<String>,
         language: &mut Language,
-    ) -> Result<i32, String> {
+    ) -> Result<Outcome, String> {
         if let Some(name) = pin {
             self.workspace.validate_name(&name)?;
             let (capture, _tty) = self
@@ -524,7 +570,7 @@ impl Shell {
             if !self.interrupted() && output.status == 0 {
                 self.workspace.pin(&name, output.stdout)?;
             }
-            return Ok(output.status);
+            return Ok(Outcome::completed(output.status, output.signal));
         }
         if plan.commands.iter().any(builtin) {
             if plan.commands.len() != 1
@@ -565,7 +611,9 @@ impl Shell {
             Ok(job) => job,
             Err(e) => {
                 eprintln!("rush: {e}");
-                return Ok(runtime::launch_status(&e));
+                let mut outcome = Outcome::status(runtime::launch_status(&e));
+                outcome.launch_failed = true;
+                return Ok(outcome);
             }
         };
         self.timeline.track(&job);
@@ -586,30 +634,31 @@ impl Shell {
         self.next_id += 1;
         let _ = writeln!(io::stderr().lock(), "[{id}] {} {}", job.pgid, job.label);
         self.jobs.insert(id, (job, inputs));
-        Ok(if plan.background {
+        Ok(Outcome::status(if plan.background {
             0
         } else {
             128 + Signal::SIGTSTP as i32
-        })
+        }))
     }
 
     fn foreground_status(
         mut job: runtime::Job,
         code: i32,
         language: &mut Language,
-    ) -> Result<i32, String> {
+    ) -> Result<Outcome, String> {
+        let signal = job.final_signal();
         if job.interrupted() {
-            INTERRUPTED.store(true, Ordering::Relaxed);
+            job_interrupt(signal == Some(Signal::SIGINT) || job.interrupt_probe()());
         }
         if code != 0 && job.function_aborted().map_err(|e| e.to_string())? {
             language.failed = Some(code);
         }
-        Ok(code)
+        Ok(Outcome::completed(code, signal))
     }
 
-    fn builtin(&mut self, c: &Command, language: &mut Language) -> Result<i32, String> {
+    fn builtin(&mut self, c: &Command, language: &mut Language) -> Result<Outcome, String> {
         if settings::directive(&c.program) {
-            return self.settings.apply(c).map(|_| 0);
+            return self.settings.apply(c).map(|_| Outcome::default());
         }
         use dispatch::Action;
         match dispatch::action(&c.program, &c.args, self.interactive)? {
@@ -618,7 +667,7 @@ impl Shell {
                     .workspace
                     .run(c)
                     .ok_or("未対応の固定結果操作")?
-                    .map(|_| 0);
+                    .map(|_| Outcome::default());
             }
             Action::Cd(arg) => {
                 let path = arg
@@ -632,7 +681,7 @@ impl Shell {
             }
             Action::Timeline => {
                 self.timeline.show(&c.program, &c.args)?;
-                return Ok(self.status);
+                return Ok(self.last_outcome());
             }
             Action::Reload => {
                 let path = dirs::home_dir()
@@ -645,7 +694,7 @@ impl Shell {
             Action::Exit(code) => {
                 let code = code.unwrap_or(self.status);
                 self.exit = Some(code);
-                return Ok(code);
+                return Ok(Outcome::status(code));
             }
             Action::Jobs => {
                 for (id, (job, _)) in &self.jobs {
@@ -663,7 +712,7 @@ impl Shell {
                     job.signal(Signal::SIGCONT)?;
                 }
                 if action == "bg" {
-                    return Ok(0);
+                    return Ok(Outcome::default());
                 }
                 let state = if action == "wait" || !self.interactive {
                     // An inherited ignore is overridden only during an interactive
@@ -688,7 +737,7 @@ impl Shell {
                         } else {
                             Signal::SIGINT
                         };
-                        return Ok(128 + sig as i32);
+                        return Ok(Outcome::completed(128 + sig as i32, Some(sig)));
                     };
                     state
                 } else {
@@ -700,12 +749,12 @@ impl Shell {
                     if action == "fg" {
                         return Self::foreground_status(job, code, language);
                     }
-                    return Ok(code);
+                    return Ok(Outcome::completed(code, job.final_signal()));
                 }
                 return Err(format!("job {id} stopped"));
             }
         }
-        Ok(0)
+        Ok(Outcome::default())
     }
 
     fn resolve(
@@ -805,8 +854,14 @@ impl Shell {
         let terminal_interrupt = capture.job.interrupt_probe();
         let output = capture.finish(cancel, || retain_tty && self.interrupted());
         // An abandoned capture has no output that could report the interrupt.
-        if !cancel && (terminal_interrupt() || output.as_ref().is_ok_and(|o| o.interrupted)) {
-            INTERRUPTED.store(true, Ordering::Relaxed);
+        if !cancel {
+            if terminal_interrupt() {
+                job_interrupt(true);
+            } else if let Ok(out) = &output
+                && out.interrupted
+            {
+                job_interrupt(out.signal == Some(Signal::SIGINT));
+            }
         }
         output
     }
@@ -899,8 +954,10 @@ impl Host for Shell {
     fn exiting(&self) -> bool {
         self.exit.is_some() || self.interrupted()
     }
-    fn set_status(&mut self, status: i32) {
-        self.status = status;
+    fn set_status(&mut self, status: &Outcome) {
+        self.status = status.code;
+        self.signal = status.signal;
+        self.launch_failed = status.launch_failed;
     }
 }
 
@@ -921,6 +978,45 @@ impl Drop for Shell {
         }
         for (_, (capture, _inputs, _tty)) in std::mem::take(&mut self.captures) {
             let _ = capture.finish(true, || false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_errors_are_distinct_from_identical_numeric_returns() {
+        let mut shell = Shell::new(false);
+        let mut language = Language::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-executable");
+        for code in [127, 126] {
+            if code == 126 {
+                std::fs::write(&path, b"").unwrap();
+            }
+            let name = format!("plain{code}");
+            shell.evaluate(&mut language, &format!("fn {name} {{\nreturn {code}\n}}"));
+            shell.evaluate(&mut language, &format!("'{}'", path.display()));
+            assert_eq!((shell.status, shell.launch_failed), (code, true));
+            shell.evaluate(&mut language, &name);
+            assert_eq!((shell.status, shell.launch_failed), (code, false));
+        }
+    }
+
+    #[test]
+    fn numeric_return_replaces_even_an_identical_signaled_status() {
+        let mut shell = Shell::new(false);
+        let mut language = Language::default();
+        for signal in [Signal::SIGINT, Signal::SIGKILL] {
+            let code = 128 + signal as i32;
+            let name = format!("plain{code}");
+            shell.evaluate(&mut language, &format!("fn {name} {{\nreturn {code}\n}}"));
+            shell.set_status(&Outcome::completed(code, Some(signal)));
+            assert_eq!(shell.signal, Some(signal));
+            shell.evaluate(&mut language, &name);
+            assert_eq!((shell.status, shell.signal), (code, None));
         }
     }
 }

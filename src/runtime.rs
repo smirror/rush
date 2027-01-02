@@ -41,6 +41,7 @@ struct Progress {
     capture: bool,
     guard_interrupted: bool,
     status: i32,
+    final_signal: Option<Signal>,
     interrupted: bool,
     finished: Option<Instant>,
 }
@@ -171,6 +172,12 @@ impl Job {
         self.progress.0.lock().unwrap().state(self.mode)
     }
 
+    // Only the final stage supplies the pipeline status. Never infer a
+    // signal from the exit code, or include the private group guard.
+    pub fn final_signal(&self) -> Option<Signal> {
+        self.progress.0.lock().unwrap().final_signal
+    }
+
     // 最終段の終了コードとは独立に、いずれかの段が SIGINT で終了したかを残す。
     pub fn interrupted(&self) -> bool {
         self.progress.0.lock().unwrap().interrupted
@@ -251,7 +258,7 @@ fn reap(
             Ok(WaitStatus::Exited(pid, code)) => (pid, code, None),
             Ok(WaitStatus::Signaled(pid, sig, _)) => {
                 s.interrupted |= sig == Signal::SIGINT;
-                (pid, 128 + sig as i32, Some(sig as i32))
+                (pid, 128 + sig as i32, Some(sig))
             }
             Ok(WaitStatus::Stopped(pid, Signal::SIGSTOP)) if s.guard == Some(pid) => {
                 // The guard translated terminal SIGINT to a self-stop. It is
@@ -277,6 +284,7 @@ fn reap(
             Err(e) => {
                 eprintln!("rush: waitpid: {e}");
                 s.status = 1;
+                s.final_signal = None;
                 s.active.clear();
                 ready.notify_all();
                 return;
@@ -284,13 +292,14 @@ fn reap(
             _ => continue,
         };
         if let Some(slot) = stages.remove(&pid) {
-            let _ = slot.set((code, signal));
+            let _ = slot.set((code, signal.map(|sig| sig as i32)));
             if stages.is_empty() {
                 lease.take();
             }
         }
         if pid == last {
             s.status = code;
+            s.final_signal = signal;
         }
         s.stopped.remove(&pid);
         s.active.remove(&pid);
@@ -766,6 +775,7 @@ pub fn launch(
             capture: capture.is_some(),
             guard_interrupted: false,
             status: 0,
+            final_signal: None,
             interrupted: false,
             finished: None,
         }),
@@ -891,6 +901,7 @@ pub struct Capture {
 
 pub struct Output {
     pub status: i32,
+    pub signal: Option<Signal>,
     pub interrupted: bool,
     pub duration: Duration,
     pub stdout: Vec<u8>,
@@ -985,6 +996,7 @@ impl Capture {
         }
         Ok(Output {
             status: status?,
+            signal: self.job.final_signal(),
             interrupted: self.job.interrupted(),
             duration: end.duration_since(self.start),
             stdout: stdout?,
