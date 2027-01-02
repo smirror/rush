@@ -66,7 +66,7 @@ if pwd o> out {
 
 - **Arithmetic:** Put spaces around operators on the right of `let` or on either side of a comparison. `*`, `/` and `%` take precedence over `+` and `-`. Operators of equal precedence run left to right. Calculations use signed 64-bit integers and division truncates toward zero. Overflow and division by zero are errors. To start a calculation with a variable, write `let m = $n - 1`. `1-typo` is one word, not subtraction.
 - **Comparisons:** `==` and `!=` compare scalar values including their types, so `0` differs from `'0'`. Compare integers with `>`, `>=`, `<` or `<=`. The left side of `>` or `<` can be a bare variable name if defined, as in `if n < 10 {`. Start the left side of `<=` with an integer or a variable prefixed with `$`, as in `if $n <= 10 {`. To compare command output, save it with `let saved = (printf x).text()`, then test `if saved == 'x' {`.
-- **Redirection:** In an `if` condition header, `<` and `2>` never redirect. Where a numeric operand is expected, rush reads `2>` as the integer `2` followed by the comparison operator `>`, so `if 2>0 {` is valid. The operators `>>`, `2>>`, `2>&1` and `<<<` work as before. At the start of a word, `o>` overwrites and `o>>` appends. Change `if pwd > out {` to `if pwd o> out {`. This also applies after pipes and `&&`, as in `if true && pwd o> out {`. Quote a literal argument as `'o>'`. Redirects outside condition headers, including in block bodies, are unchanged. `printf '%s' o>out` writes the argument `o` to the file `out`.
+- **Redirection:** In an `if` condition header, `<` and `2>` never redirect. Where a numeric operand is expected, rush reads `2>` as the integer `2` followed by the comparison operator `>`, so `if 2>0 {` is valid. `1>` doesn't redirect in a condition header either. To compare the integer `1`, put spaces around the operator, as in `if 1 > 0 {`; `if 1>0 {` is an error. The operators `>>`, `2>>`, `2>&1` and `<<<` work as before, and `1>>` appends like `>>`. At the start of a word, `o>` overwrites and `o>>` appends. Change `if pwd > out {` to `if pwd o> out {`. This also applies after pipes and `&&`, as in `if true && pwd o> out {`. Quote a literal argument as `'o>'`. Redirects outside condition headers, including in block bodies, are unchanged. `printf '%s' o>out` writes the argument `o` to the file `out`.
 
 Both `--check` and normal execution reject commands such as `if grep -E ^[[]ERROR[]] < $input 2>$err {` before running the first statement. Use `if cat $input | grep -E ^[[]ERROR[]] 2>>$err {` instead. To find lines like `ERROR: message`, use `if cat $input | grep -E ^[[:upper:]]+[:] 2>>$err {`. In both examples, `2>>` appends standard error from `grep` to `$err` rather than overwriting the file.
 
@@ -112,6 +112,12 @@ Even an empty string counts as one argument. Spaces, newlines, `|`, and `>` insi
 `$env.NAME` reads an environment variable passed to child processes. After you submit the line, `*` and `?` typed directly in arguments expand to matching filenames. Quoted or escaped words and values obtained by variable expansion are exempt. See [everyday settings and commands](daily.md) for details.
 
 Function arguments follow the same quoting rules as string values in `let`. This holds for direct calls, captured calls, `spawn`, `stream`, and individual pipeline stages. For example, `show "end\"` passes four bytes ending in a backslash. External command arguments and redirection targets follow different escape rules. There, you can write the same four bytes as `'end\'`.
+
+## Redirect output to a file
+
+In ordinary commands, `>` and `1>` overwrite a file with standard output, while `>>` and `1>>` append to it. `2>` and `2>>` overwrite or append standard error, and `2>&1` sends standard error to the current destination of standard output. Multiple redirects apply in the order written. `1` or `2` is part of a redirect only when it is unquoted, unescaped, at the start of a word, and followed by `>`. The `1` or `a1` in `echo x 1 >f`, `echo x '1'>f` and `echo a1>f` is an argument.
+
+Forms such as `3>`, `0<`, `10>>`, `>&2`, `&>` and `&>>` are not supported. Both `--check` and normal execution report an error before launching the command or creating or changing a file. In an `if` condition header, `1>0` is not a valid comparison; write it with spaces, as `1 > 0`. `2>0` is a valid comparison. Use `o>` in a header to overwrite a file with standard output.
 
 ## Capture a command result
 
@@ -177,6 +183,6 @@ As standalone statements, `await job` and `cancel job` return only the exit stat
 
 If Ctrl+C (SIGINT) terminates a foreground command in an interactive session, rush stops evaluating the current input and returns to the prompt. It skips the rest of the function, subsequent iterations, and the right-hand side of `&&` or `||`. An interrupted `let` leaves the previous value intact. An external command that simply exits with status `130` without receiving a signal counts as an ordinary nonzero exit.
 
-Normally, rush returns the exit status of the last statement it ran. A successful assignment, a function definition, or an empty block returns `0`. `exit` stops the current shell, even inside a function or loop.
+Normally, rush returns the exit status of the last statement it ran. A successful assignment, a function definition, or an empty block returns `0`. `exit` stops the current shell, even inside a function or loop. Its argument must be an integer from 0 through 255; any other value is an error. Without an argument, it uses the previous exit status.
 
 Related: [Design principles](design.md) · [Examples and regression tests](../../tests/language.rs)

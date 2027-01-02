@@ -545,11 +545,15 @@ fn condition_command<'a>(
     })
 }
 
-// Reject `$cmd arg` before running any statement. Other syntax errors keep
-// their diagnostics from the pipeline parser, which also enforces this rule.
+const MISSING_TARGET: &str = "ファイル名が必要です";
+
+// Reject `$cmd arg`, unsupported redirects and missing 1>/1>> targets before
+// running any statement. Other syntax errors keep their diagnostics from the
+// pipeline parser, which also enforces these rules.
 fn validate_programs(line: &str, function: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    use crate::word::{STDERR_MERGE_ONLY, UNSUPPORTED_REDIRECT};
     let mut found = false;
-    let _ = each_command(line, function, Scan::Command, &mut |stage| {
+    let walked = each_command(line, function, Scan::Command, &mut |stage| {
         let word = crate::word::scan(&mut stage.chars().peekable(), false, crate::word::delimiter)?;
         found |= word.is_value();
         Ok(())
@@ -557,7 +561,12 @@ fn validate_programs(line: &str, function: &dyn Fn(&str) -> bool) -> Result<(), 
     if found {
         return Err(crate::word::VALUE_AS_COMMAND.into());
     }
-    Ok(())
+    match walked {
+        Err(e) if e == UNSUPPORTED_REDIRECT || e == STDERR_MERGE_ONLY || e == MISSING_TARGET => {
+            Err(format!("構文エラー: {e}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 enum Scan<'a> {
@@ -575,7 +584,7 @@ fn each_command<'a>(
     context: Scan<'_>,
     visit: &mut dyn FnMut(&str) -> Result<(), String>,
 ) -> Result<Cow<'a, str>, String> {
-    use crate::word::{delimiter, redirect_prefix, scan};
+    use crate::word::{delimiter, redirect_prefix, scan, unsupported_redirect};
     let mut command = Cow::Borrowed(line);
     let condition = !matches!(context, Scan::Command);
     let bound: &dyn Fn(&str) -> bool = match context {
@@ -589,6 +598,9 @@ fn each_command<'a>(
     let mut atom = false;
     while let Some(ch) = line[offset..].chars().next() {
         let rest = &line[offset..];
+        if !matches!(context, Scan::Preview) && unsupported_redirect(rest.chars(), condition) {
+            return Err(crate::word::UNSUPPORTED_REDIRECT.into());
+        }
         if let Some(op) = redirect_prefix(rest, condition) {
             if head {
                 return Err("if の比較やコマンドの左側がありません".into());
@@ -614,8 +626,10 @@ fn each_command<'a>(
             if op == "2>&1" {
                 // Do not insert a boundary in an invalid merge such as 2>&1o>out.
                 if line[offset..].chars().next().is_some_and(|c| !delimiter(c)) {
-                    return Err("標準エラーの複製は 2>&1 のみです".into());
+                    return Err(crate::word::STDERR_MERGE_ONLY.into());
                 }
+            } else if op == "2>" && line[offset..].starts_with('&') {
+                return Err(crate::word::STDERR_MERGE_ONLY.into());
             } else {
                 // A path is one ordinary word, not another redirect prefix.
                 let path = line[offset..].trim_start_matches(SPACE);
@@ -624,6 +638,9 @@ fn each_command<'a>(
                 }
                 let word = scan(&mut path.chars().peekable(), false, delimiter)?;
                 if word.source.is_empty() {
+                    if matches!(op, "1>" | "1>>") {
+                        return Err(MISSING_TARGET.into());
+                    }
                     return Err("転送先が必要です".into());
                 }
                 let after = path[word.source.len()..].trim_start_matches(SPACE);
@@ -643,7 +660,8 @@ fn each_command<'a>(
             if matches!(ch, '|' | '&') {
                 head = true;
             }
-            offset += ch.len_utf8();
+            // Consume `&&` whole so that `&&>` is not mistaken for `&>`.
+            offset += ch.len_utf8() + usize::from(rest.starts_with("&&"));
             continue;
         }
         if head {
