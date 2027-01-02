@@ -69,6 +69,18 @@ For `/bin/rm` and `./rm`, the preview uses the final name in the path without ch
 
 `jq . | jq .` shows JSON, while `gzip -c file | jq .` shows a type warning. rush estimates types from options and avoids guessing when input is unknown or a stage has redirection. It neither reads nor converts the actual data.
 
+## What happens to jobs when the shell exits
+
+`&` lets you enter another command. It does not detach the job from rush. On a normal interactive exit (`exit` or Ctrl+D on an empty line), rush sends SIGHUP to unfinished jobs and SIGCONT to stopped jobs. A program that ignores SIGHUP may continue if its input and output allow it.
+
+```text
+nohup task > task.log 2>&1 &
+```
+
+Ignoring SIGHUP does not guarantee survival after either normal exit or disconnection. If rush dies without cleanup, for example from a terminal hangup or SIGKILL, the guard's pipe closes without a normal release. The guard sends SIGKILL to its own process group. `nohup` ignores SIGHUP, not SIGKILL. For work that must outlive the session, start it under a service manager instead.
+
+Jobs captured with `let job = spawn …` and `stream` producers are managed together with their pipes, not detached. To collect status or output, use `wait` for `&` or `await` for `spawn` before exiting. These guarantees do not extend to descendants that move to a different process group.
+
 ## Inspect command results
 
 ### Review pipelines and their inputs and outputs
