@@ -15,6 +15,7 @@ rush aims to let you safely automate work without rewriting the commands you tri
 | Operation | Current behavior |
 |---|---|
 | `cd` and `jump` | `cd` accepts zero or one argument after expansion. `try: cd a b` leaves the directory unchanged and stops subsequent writes. `cd 'two words'` passes one argument. After a successful change, both commands [update `PWD` and `OLDPWD` using physical paths](daily.md#change-directories). |
+| [Home directory completion](https://github.com/smirror/rush/issues/40) | Type `~/` in an ordinary argument and press Tab to complete names from the session's `HOME`. Use `./~/` for a directory named `~` in the working directory. |
 | Startup options | With the option as the first argument, `rush --help` shows usage information and `rush --version` shows the version. Neither runs a file with the same name. An explicit path such as `rush ./--help` runs the file. `rush task.rush --help` passes `--help` to the script. |
 | [Arguments and redirection](language.md) | `$env.NAME` reads the session value in assignments, comparisons, functions and external commands. JSON `null` does not implicitly become an argument, either alone or in an expanded array. `1>` redirects standard output. Unsupported forms such as `3>` and `&>` fail before any file is changed. `exit` accepts status codes from 0 to 255. |
 | [Jobs and interrupts](interactive.md) | Ctrl+C or Ctrl+\ interrupts an interactive `wait` without losing the job. `&` does not detach a job. Even `nohup` does not guarantee that a job will outlive the shell. |
@@ -23,7 +24,6 @@ rush aims to let you safely automate work without rewriting the commands you tri
 
 ### 1. Keep the intended target from input to execution
 
-- **Home directory completion** ([issue #40](https://github.com/smirror/rush/issues/40)): an unquoted `~` or `~/…` written directly as an ordinary argument uses `HOME` at execution time. But if both the home directory and `./~/` contain a file named `same`, pressing Tab after `cat ~/sa` selects `./~/same`. For now, type the full home path without pressing Tab. The proposed fix is to complete an explicit `~/` from home and an explicit `./~/` from the working directory.
 - **Reloading settings**: a successful `reload` resets overrides for `PWD` and `OLDPWD` without changing directories. A child process may receive a value that differs from its actual location. Whether to preserve the values set by directory changes and how to handle explicit settings in `.rushrc` remain open questions.
 - **Built-in arguments**: `exit 7 8` uses only the first value, and `jobs extra` ignores the extra argument. One proposal is to reject these forms and apply the same rules in the preview and at execution time.
 

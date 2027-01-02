@@ -138,6 +138,12 @@ impl Search {
                     }
                 }
                 Component::ParentDir => {
+                    // Only collapse `..` if the OS can traverse it. The previous
+                    // component may be a file or lack search permission.
+                    if self.expired() || !self.allowed(&path) {
+                        return None;
+                    }
+                    fs::symlink_metadata(path.join("..")).ok()?;
                     path.pop();
                 }
                 _ => (),
@@ -266,13 +272,16 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-pub fn candidates(
-    path: &str,
-    prefix: &str,
-    command: bool,
-    dirs_only: bool,
-    start: Instant,
-) -> Vec<String> {
+pub enum Position<'a> {
+    Command,
+    Redirect,
+    Argument {
+        home: Option<&'a str>,
+        dirs_only: bool,
+    },
+}
+
+pub fn candidates(path: &str, prefix: &str, position: Position<'_>, start: Instant) -> Vec<String> {
     if prefix.is_empty() || prefix.contains(['\'', '"', '\\']) {
         return vec![];
     }
@@ -283,6 +292,24 @@ pub fn candidates(
     };
     let mut names = BTreeSet::new();
     let (base, part) = prefix.split_at(prefix.rfind('/').map_or(0, |i| i + 1));
+    // Keep the typed prefix in the editor. Only the search root changes, and
+    // it must pass the same mount, symlink and time checks as any other path.
+    let (command, dirs_only, home_dir) = match position {
+        Position::Command => (true, false, None),
+        Position::Redirect => (false, false, None),
+        Position::Argument { home, dirs_only } => {
+            let dir = if let Some(rest) = base.strip_prefix("~/") {
+                let Some(home) = home.filter(|s| !s.is_empty()) else {
+                    return vec![];
+                };
+                // A second slash in `~//sub/` must not replace HOME with `/`.
+                Some(Path::new(home).join(rest.trim_start_matches('/')))
+            } else {
+                None
+            };
+            (false, dirs_only, dir)
+        }
+    };
     if command && base.is_empty() {
         for dir in std::env::split_paths(path).take(32) {
             if search.expired() {
@@ -291,7 +318,8 @@ pub fn candidates(
             search.list(&dir, part, true, false, &mut names);
         }
     } else {
-        search.list(Path::new(base), part, false, dirs_only, &mut names);
+        let dir = home_dir.as_deref().unwrap_or_else(|| Path::new(base));
+        search.list(dir, part, false, dirs_only, &mut names);
     }
     names
         .into_iter()
@@ -299,9 +327,11 @@ pub fn candidates(
             let path = format!("{base}{s}");
             // Preserve the operand even if the following editor text is a
             // redirect: bare `2` next to `>` or `>>` selects stderr.
-            // A completed filename `~` must stay a filename, not become HOME.
+            // Protect a local filename `~`, but not an explicitly typed `~/`.
             if !command
-                && (path.starts_with('-') || path == "2" || crate::parser::home_prefix(&path))
+                && (path.starts_with('-')
+                    || path == "2"
+                    || (home_dir.is_none() && crate::parser::home_prefix(&path)))
             {
                 escape(&format!("./{path}"))
             } else {
@@ -396,6 +426,54 @@ mod tests {
         assert!(!matches_name("Some More", "sm"));
         assert!(!matches_name("abc", ",ca"));
         assert!(!matches_name("abc", ","));
+    }
+
+    #[test]
+    fn home_completion_preserves_the_typed_root_and_directory_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home *?[x]");
+        fs::create_dir_all(home.join("nested/subdir")).unwrap();
+        fs::write(home.join("nested/sample"), b"").unwrap();
+        let complete = |prefix, dirs_only| {
+            candidates(
+                "",
+                prefix,
+                Position::Argument {
+                    home: home.to_str(),
+                    dirs_only,
+                },
+                Instant::now(),
+            )
+        };
+        assert_eq!(complete("~//nested/s", true), ["~//nested/subdir/"]);
+        assert_eq!(complete("~/nested/,smp", false), ["~/nested/sample"]);
+        assert!(complete("~/nested/sample/../s", false).is_empty());
+    }
+
+    #[test]
+    fn home_completion_requires_search_permission_before_parent_traversal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(tmp.path().join("visible"), b"").unwrap();
+        let home = locked.join("..");
+        let complete = || {
+            candidates(
+                "",
+                "~/vis",
+                Position::Argument {
+                    home: home.to_str(),
+                    dirs_only: false,
+                },
+                Instant::now(),
+            )
+        };
+        assert_eq!(complete(), ["~/visible"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        // Privileged test runners may still traverse the directory.
+        if !home.is_dir() {
+            assert!(complete().is_empty());
+        }
     }
 
     #[test]

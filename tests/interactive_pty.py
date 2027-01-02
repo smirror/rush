@@ -58,6 +58,37 @@ def search(home):
     print('PASS: Ctrl+R matches, next, cancel, miss and accept; fuzzy file and alias Tab')
 
 
+def home_tab(home):
+    root = Path(home)
+    work = root / 'work'
+    local = work / '~'
+    local.mkdir(parents=True)
+    name = 'sample | file'
+    (root / name).write_text('home-content\n')
+    (local / name).write_text('local-content\n')
+    (work / 'second home').mkdir()
+    (work / 'second home' / 'other file').write_text('session-content\n')
+
+    def check(fd, command, until):
+        command('cd work')
+        assert 'home-content' in command('cat ~/sa\t')
+        assert 'local-content' in command('cat ./~/sa\t')
+        assert 'local-content' in command('cat ~\tsa\t')
+        command('echo redirected >~/sa\t')
+        assert (local / name).read_text() == 'redirected\n'
+        assert (root / name).read_text() == 'home-content\n'
+        command("export HOME 'second home'")
+        assert 'session-content' in command('cat ~/ot\t')
+        for setting in ['export HOME missing', "export HOME ''", 'unset HOME']:
+            command(setting)
+            # The suffix proves Tab left the prefix untouched, before execution.
+            os.write(fd, b'cat ~/sa\tXYZ')
+            until(b'cat ~/saXYZ')
+            command('\x15echo cancelled')
+    session(home, check)
+    print('PASS: explicit ~/ Tab uses session HOME; local paths and redirects stay literal')
+
+
 def expression_paths(home):
     root=Path(home)
     (root/'victim').write_bytes(b'original')
@@ -231,6 +262,8 @@ def reload_settings(home):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='rush-editor-') as home:
         search(home)
+    with tempfile.TemporaryDirectory(prefix='rush-home-tab-') as home:
+        home_tab(home)
     with tempfile.TemporaryDirectory(prefix='rush-expression-') as home:
         expression_paths(home)
     with tempfile.TemporaryDirectory(prefix='rush-multitab-') as home:

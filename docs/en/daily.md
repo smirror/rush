@@ -95,6 +95,8 @@ A successful `reload` resets these overrides like other settings; it does not mo
 
 Type an unquoted prefix such as `cd sr` or `cat src/ma`, then press Tab. Matches include executables on PATH, aliases, directories, and files. For `cd`, only directories qualify. rush escapes spaces, `|`, and similar characters when inserting names.
 
+When you type `~/` directly in an ordinary argument, Tab searches the current session's `HOME` and keeps `~/` in the input. A relative `HOME` is resolved from the working directory. If `HOME` is unset, empty or cannot be searched, rush does not fall back to a local directory named `~`. Type `./~/` for that directory. In redirection targets, `~/` does not stand for home.
+
 rush looks up names only when you press Tab. It never runs commands to test them as you type.
 
 - Only mounts identified as local are searched. Changing the case of a nonlocal mount name does not make it eligible. rush also omits candidates if alternate Unicode spellings make the classification uncertain.

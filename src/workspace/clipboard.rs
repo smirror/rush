@@ -108,7 +108,15 @@ fn only_explicit_clipboard_flag_reads() {
         }
     };
     // Exercise the same discovery → parser → dispatch path as a fuzzy Tab.
-    let paths = crate::completion::candidates("", ",clp", false, false, std::time::Instant::now());
+    let paths = crate::completion::candidates(
+        "",
+        ",clp",
+        crate::completion::Position::Argument {
+            home: None,
+            dirs_only: false,
+        },
+        std::time::Instant::now(),
+    );
     assert_eq!(paths, ["./--clipboard"]);
     let completed = parser::parse(&format!("image test {}", paths[0]))
         .unwrap()

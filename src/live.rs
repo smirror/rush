@@ -32,6 +32,7 @@ pub struct Live {
     // None keeps unconfigured helpers offline. A configured helper reads
     // inherited PATH only for explicit Tab; unset/overridden PATH is final.
     path: Option<std::cell::OnceCell<String>>,
+    home: Option<String>,
     aliases: Aliases,
     suggest: bool,
     color: bool,
@@ -45,6 +46,7 @@ impl Default for Live {
             prefix: Some(String::new()),
             budget: Duration::from_millis(5),
             path: None,
+            home: None,
             aliases: Aliases::default(),
             suggest: false,
             color: false,
@@ -283,11 +285,19 @@ impl Completer for Live {
                 || (choices.is_empty() && !edit.prefix.starts_with('-')))
         {
             let path = path.get_or_init(|| std::env::var("PATH").unwrap_or_default());
+            use crate::completion::Position;
+            let position = match first {
+                _ if edit.redirect.is_some() => Position::Redirect,
+                None => Position::Command,
+                Some(name) => Position::Argument {
+                    home: self.home.as_deref(),
+                    dirs_only: name == "cd",
+                },
+            };
             matches.extend(crate::completion::candidates(
                 path,
                 edit.prefix,
-                first.is_none(),
-                first == Some("cd") && edit.redirect.is_none(),
+                position,
                 start,
             ));
         }
@@ -363,6 +373,7 @@ enum Issue {
 impl Live {
     pub fn configure(&mut self, settings: &Settings) {
         self.path = Some(settings.env.completion_path());
+        self.home = settings.env.get("HOME");
         self.color = settings.highlight
             && std::env::var_os("NO_COLOR").is_none()
             && std::env::var("TERM").as_deref() != Ok("dumb");
